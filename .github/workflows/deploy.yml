@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
 
 env:
-  REGISTRY: registry.cn-shanghai.aliyuncs.com
-  NAMESPACE: mastra_ai  # ⚠️替换成你创建的命名空间
+  REGISTRY: crpi-8fphwe6uy56zuisq.cn-shanghai.personal.cr.aliyuncs.com
+  NAMESPACE: mastra_ai
   IMAGE_NAME: mastra-demo
 
 jobs:
