@@ -1,0 +1,27 @@
+version: '3.8'
+
+services:
+  mastra:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mastra-demo
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4111:4111"
+    environment:
+      - NODE_ENV=production
+      - PORT=4111
+      - DASHSCOPE_API_KEY=${DASHSCOPE_API_KEY}
+      - CORS_ORIGIN=${CORS_ORIGIN:-https://your-domain.com}
+    healthcheck:
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:4111/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
