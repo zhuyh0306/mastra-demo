@@ -1,4 +1,4 @@
-name: Deploy to Alibaba Cloud ECS
+name: Deploy to Alibaba Cloud Light Server
 
 on:
   push:
@@ -7,9 +7,8 @@ on:
 
 env:
   REGISTRY: registry.cn-shanghai.aliyuncs.com
-  NAMESPACE: mastra_ai  # ⚠️ 务必修改为你阿里云ACR命名空间
+  NAMESPACE: mastra_ai  # ⚠️替换成你创建的命名空间
   IMAGE_NAME: mastra-demo
-
 
 jobs:
   build-and-push:
@@ -43,7 +42,7 @@ jobs:
     needs: build-and-push
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy to Aliyun ECS via SSH
+      - name: Deploy to Aliyun Light Server via SSH
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SERVER_HOST }}
@@ -65,5 +64,4 @@ jobs:
 
             echo "Waiting service ready..."
             sleep 10
-            echo "Health check http://127.0.0.1:4111/health"
             curl -sf http://127.0.0.1:4111/health || { echo "Health check failed!"; exit 1; }
