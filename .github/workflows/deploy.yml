@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
 
 env:
-  REGISTRY: registry.cn-hangzhou.aliyuncs.com
-  NAMESPACE: your-namespace  # ⚠️ 务必修改为你阿里云ACR命名空间
+  REGISTRY: registry.cn-shanghai.aliyuncs.com
+  NAMESPACE: mastra_ai  # ⚠️ 务必修改为你阿里云ACR命名空间
   IMAGE_NAME: mastra-demo
 
 
