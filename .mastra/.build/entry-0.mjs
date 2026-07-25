@@ -84,7 +84,7 @@ const assistantAgent = new Agent({
     - \u4FDD\u6301\u56DE\u590D\u7B80\u6D01\u4F46\u4FE1\u606F\u5B8C\u6574
   `,
   // 使用阿里百炼 Qwen3 Turbo 模型（国内访问，无需翻墙）
-  model: "alibaba-cn/qwen-turbo",
+  model: "alibaba-cn/deepseek-v4-flash",
   // 注册工具 —— Agent 会根据用户需求自动决定调用哪个工具
   tools: { weatherTool, calculatorTool }
 });
@@ -93,6 +93,17 @@ const assistantAgent = new Agent({
 const mastra = new Mastra({
   agents: {
     assistantAgent
+  },
+  server: {
+    port: Number(process.env.PORT) || 4111,
+    cors: {
+      origin: process.env.CORS_ORIGIN?.split(",") || ["http://localhost:3000"],
+      credentials: true
+    },
+    build: {
+      openAPIDocs: true,
+      swaggerUI: true
+    }
   }
 });
 

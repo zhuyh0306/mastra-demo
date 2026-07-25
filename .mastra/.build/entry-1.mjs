@@ -13,7 +13,7 @@ import * as crypto2 from 'crypto';
 import crypto2__default, { randomUUID, randomBytes, createHash } from 'crypto';
 import { getMimeType } from 'hono/utils/mime';
 import { readFileSync, statSync, existsSync, createReadStream, appendFileSync, mkdirSync, writeFileSync } from 'fs';
-import { versions } from 'process';
+import process2, { versions } from 'process';
 import { html } from 'hono/html';
 import { isProviderDefinedTool, isVercelTool, Tool, createTool } from '@mastra/core/tools';
 import { pipeline } from 'stream/promises';
@@ -39,8 +39,8 @@ import { toStandardSchema as toStandardSchema$1, isStandardSchemaWithJSON as isS
 import { zodToJsonSchema as zodToJsonSchema$3 } from '@mastra/core/utils/zod-to-json';
 import z3, { ZodFirstPartyTypeKind } from 'zod/v3';
 import z$2, { z as z$1 } from 'zod';
-import { Agent, isDurableAgentLike, MessageList, isSupportedLanguageModel, tryGenerateWithJsonFallback, tryStreamWithJsonFallback } from '@mastra/core/agent';
-import { AGENT_STREAM_TOPIC, DurableStepIds } from '@mastra/core/agent/durable';
+import { isDurableAgentLike, Agent, MessageList, isSupportedLanguageModel, tryGenerateWithJsonFallback, tryStreamWithJsonFallback } from '@mastra/core/agent';
+import { DurableStepIds, AGENT_STREAM_TOPIC } from '@mastra/core/agent/durable';
 import { MASTRA_VERSIONS_KEY, mergeVersionOverrides } from '@mastra/core/di';
 import { MastraError as MastraError$1, ErrorCategory, ErrorDomain as ErrorDomain$1 } from '@mastra/core/error';
 import { PROVIDER_REGISTRY, parseModelString, defaultGateways, resolveModelConfig, EMBEDDING_MODELS, modelSupportsAttachments, ModelRouterLanguageModel } from '@mastra/core/llm';
@@ -200,6 +200,9 @@ function isBareModuleSpecifier(specifier) {
 }
 
 // src/server/schemas/common.ts
+function typedPermissive(schema) {
+  return schema;
+}
 var runIdSchema = z.object({
   runId: z.string().describe("Unique identifier for the run")
 });
@@ -251,7 +254,7 @@ var tracingOptionsSchema = z.object({
   hideInput: z.boolean().optional(),
   hideOutput: z.boolean().optional()
 });
-var coreMessageSchema = z.any();
+var coreMessageSchema = typedPermissive(z.unknown());
 var successResponseSchema = z.object({
   success: z.boolean()
 });
@@ -561,13 +564,15 @@ var serializedAgentDefinitionSchema = z.object({
   id: z.string(),
   name: z.string()
 });
-var systemMessageSchema = z.union([
-  z.string(),
-  z.array(z.string()),
-  z.any(),
-  // CoreSystemMessage or SystemModelMessage
-  z.array(z.any())
-]);
+var systemMessageSchema = typedPermissive(
+  z.union([
+    z.string(),
+    z.array(z.string()),
+    z.unknown(),
+    // CoreSystemMessage or SystemModelMessage
+    z.array(z.unknown())
+  ])
+);
 var modelConfigSchema$1 = z.object({
   model: z.object({
     modelId: z.string(),
@@ -599,8 +604,8 @@ var serializedAgentSchema = z.object({
   supportsMemory: z.boolean().optional(),
   modelList: z.array(modelConfigSchema$1).optional(),
   defaultOptions: defaultOptionsSchema.optional(),
-  defaultGenerateOptionsLegacy: z.record(z.string(), z.any()).optional(),
-  defaultStreamOptionsLegacy: z.record(z.string(), z.any()).optional(),
+  defaultGenerateOptionsLegacy: z.record(z.string(), z.unknown()).optional(),
+  defaultStreamOptionsLegacy: z.record(z.string(), z.unknown()).optional(),
   source: z.enum(["code", "stored", "fs"]).optional(),
   status: z.enum(["draft", "published", "archived"]).optional(),
   activeVersionId: z.string().optional(),
@@ -627,8 +632,14 @@ var listAgentsResponseSchema = z.record(z.string(), serializedAgentSchema);
 var listToolsResponseSchema = z.record(z.string(), serializedToolSchema);
 var agentMemoryOptionSchema = z.object({
   thread: z.union([z.string(), z.object({ id: z.string() }).passthrough()]),
-  resource: z.string(),
-  options: z.record(z.string(), z.any()).optional(),
+  /**
+   * Optional so authenticated setups can rely on the server-derived resource ID
+   * (`mapUserToResourceId` sets MASTRA_RESOURCE_ID_KEY in the request context, which
+   * takes precedence over this value). Handlers return a 400 when neither the body
+   * nor the request context provides a resource ID.
+   */
+  resource: z.string().optional(),
+  options: z.record(z.string(), z.unknown()).optional(),
   readOnly: z.boolean().optional()
 });
 var toolChoiceSchema = z.union([
@@ -646,13 +657,15 @@ var agentExecutionBodySchema$1 = z.object({
   // Message Configuration
   instructions: systemMessageSchema.optional(),
   system: systemMessageSchema.optional(),
+  // ModelMessage[] at runtime; handlers cast since the AI SDK ModelMessage
+  // type is not portable for declaration emit.
   context: z.array(coreMessageSchema).optional(),
   // Memory & Persistence
   memory: agentMemoryOptionSchema.optional(),
   runId: z.string().optional(),
   savePerStep: z.boolean().optional(),
   // Request Context (handler-specific field - merged with server's requestContext)
-  requestContext: z.record(z.string(), z.any()).optional(),
+  requestContext: z.record(z.string(), z.unknown()).optional(),
   // Version overrides for sub-agents (and future primitives)
   versions: z.object({
     agents: z.record(
@@ -663,46 +676,57 @@ var agentExecutionBodySchema$1 = z.object({
   }).optional(),
   // Execution Control
   maxSteps: z.number().optional(),
-  stopWhen: z.any().optional(),
+  // Stop conditions are functions and cannot be validated by zod.
+  stopWhen: typedPermissive(z.unknown()).optional(),
   // Model Configuration
-  providerOptions: z.object({
-    anthropic: z.record(z.string(), z.any()).optional(),
-    google: z.record(z.string(), z.any()).optional(),
-    openai: z.record(z.string(), z.any()).optional(),
-    xai: z.record(z.string(), z.any()).optional()
-  }).optional(),
-  modelSettings: z.any().optional(),
+  model: z.string().optional(),
+  providerOptions: typedPermissive(
+    z.object({
+      anthropic: z.record(z.string(), z.unknown()).optional(),
+      google: z.record(z.string(), z.unknown()).optional(),
+      openai: z.record(z.string(), z.unknown()).optional(),
+      xai: z.record(z.string(), z.unknown()).optional()
+    })
+  ).optional(),
+  modelSettings: typedPermissive(z.unknown()).optional(),
   // Tool Configuration
   activeTools: z.array(z.string()).optional(),
-  toolsets: z.record(z.string(), z.any()).optional(),
-  clientTools: z.record(z.string(), z.any()).optional(),
+  // Tool entries contain execute functions and cannot be validated by zod.
+  toolsets: typedPermissive(z.record(z.string(), z.unknown())).optional(),
+  clientTools: typedPermissive(z.record(z.string(), z.unknown())).optional(),
   toolChoice: toolChoiceSchema.optional(),
   requireToolApproval: z.boolean().optional(),
   // Evaluation
-  scorers: z.union([
-    z.record(z.string(), z.any()),
-    z.record(
-      z.string(),
-      z.object({
-        scorer: z.string(),
-        sampling: z.any().optional()
-      })
-    )
-  ]).optional(),
+  scorers: typedPermissive(
+    z.union([
+      z.record(z.string(), z.unknown()),
+      z.record(
+        z.string(),
+        z.object({
+          scorer: z.string(),
+          sampling: z.unknown().optional()
+        })
+      )
+    ])
+  ).optional(),
   returnScorerData: z.boolean().optional(),
   // Observability
   tracingOptions: tracingOptionsSchema.optional(),
   // Structured Output
-  output: z.any().optional(),
-  // Zod schema, JSON schema, or structured output object
-  structuredOutput: z.object({
-    schema: z.object({}).passthrough(),
-    model: z.union([z.string(), z.any()]).optional(),
-    instructions: z.string().optional(),
-    jsonPromptInjection: z.boolean().optional(),
-    errorStrategy: z.enum(["strict", "warn", "fallback"]).optional(),
-    fallbackValue: z.any().optional()
-  }).optional(),
+  // Zod schema, JSON schema, or structured output object — cannot be validated by zod.
+  output: typedPermissive(z.unknown()).optional(),
+  // The concrete options type cannot be expressed field-by-field because of
+  // the fallback discriminated union.
+  structuredOutput: typedPermissive(
+    z.object({
+      schema: z.object({}).passthrough(),
+      model: z.union([z.string(), z.unknown()]).optional(),
+      instructions: z.string().optional(),
+      jsonPromptInjection: z.boolean().optional(),
+      errorStrategy: z.enum(["strict", "warn", "fallback"]).optional(),
+      fallbackValue: z.unknown().optional()
+    })
+  ).optional(),
   // Idle-loop streaming (collapses streamUntilIdle into stream)
   untilIdle: z.union([z.boolean(), z.object({ maxIdleMs: z.number().int().positive().optional() })]).optional()
 }).passthrough();
@@ -710,7 +734,10 @@ var agentExecutionLegacyBodySchema = agentExecutionBodySchema$1.extend({
   resourceId: z.string().optional(),
   resourceid: z.string().optional(),
   // lowercase variant
-  threadId: z.string().optional()
+  threadId: z.string().optional(),
+  // Legacy generate/stream expect AI SDK v4 CoreMessage context and a string system message.
+  context: typedPermissive(z.array(coreMessageSchema)).optional(),
+  system: typedPermissive(systemMessageSchema).optional()
 });
 var streamUntilIdleBodySchema = agentExecutionBodySchema$1.extend({
   maxIdleMs: z.number().int().positive().optional(),
@@ -726,20 +753,22 @@ var executeToolDataBodySchema = z.object({
   data: z.unknown().refine((x) => x !== void 0, { message: "data is required" })
 });
 var executeToolBodySchema$1 = executeToolDataBodySchema.extend({
-  requestContext: z.record(z.string(), z.any()).optional()
+  requestContext: z.record(z.string(), z.unknown()).optional()
 });
 var executeToolContextBodySchema = executeToolDataBodySchema.extend({
-  requestContext: z.record(z.string(), z.any()).optional()
+  requestContext: z.record(z.string(), z.unknown()).optional()
 });
 var toolCallActionBodySchema = z.object({
   runId: z.string(),
-  requestContext: z.record(z.string(), z.any()).optional(),
+  model: z.string().optional(),
+  requestContext: z.record(z.string(), z.unknown()).optional(),
   toolCallId: z.string(),
   format: z.string().optional()
 });
 var networkToolCallActionBodySchema = z.object({
   runId: z.string(),
-  requestContext: z.record(z.string(), z.any()).optional(),
+  model: z.string().optional(),
+  requestContext: z.record(z.string(), z.unknown()).optional(),
   format: z.string().optional()
 });
 var approveToolCallBodySchema = toolCallActionBodySchema;
@@ -747,7 +776,7 @@ var declineToolCallBodySchema = toolCallActionBodySchema;
 var approveNetworkToolCallBodySchema = networkToolCallActionBodySchema;
 var declineNetworkToolCallBodySchema = networkToolCallActionBodySchema;
 var toolCallResponseSchema = z.object({
-  fullStream: z.any()
+  fullStream: z.unknown()
   // ReadableStream
 });
 var sendToolApprovalResponseSchema = z.object({
@@ -795,7 +824,7 @@ var resumeStreamBodySchema = agentExecutionBodySchema$1.omit({ messages: true })
 });
 var recoverBodySchema = z.object({
   runId: z.string(),
-  requestContext: z.record(z.string(), z.any()).optional(),
+  requestContext: z.record(z.string(), z.unknown()).optional(),
   versions: z.object({
     agents: z.record(
       z.string(),
@@ -820,9 +849,9 @@ var updateAgentModelInModelListBodySchema = z.object({
   enabled: z.boolean().optional()
 });
 var modelManagementResponseSchema = messageResponseSchema;
-var generateResponseSchema = z.any();
-var streamResponseSchema = z.any();
-var executeToolResponseSchema$1 = z.any();
+var generateResponseSchema = z.unknown();
+var streamResponseSchema = z.unknown();
+var executeToolResponseSchema$1 = z.unknown();
 var enhanceInstructionsBodySchema = z.object({
   instructions: z.string().describe("The current agent instructions to enhance"),
   comment: z.string().describe("User comment describing how to enhance the instructions")
@@ -878,18 +907,18 @@ var abortAgentThreadBodySchema = subscribeAgentThreadBodySchema;
 var sendToolApprovalBodySchema = z.object({
   resourceId: z.string(),
   threadId: z.string(),
-  requestContext: z.record(z.string(), z.any()).optional(),
+  requestContext: z.record(z.string(), z.unknown()).optional(),
   toolCallId: z.string(),
   approved: z.boolean(),
-  resumeData: z.any().optional(),
+  resumeData: z.unknown().optional(),
   format: z.string().optional(),
   messages: z.array(coreMessageSchema).optional(),
-  streamOptions: z.any().optional()
+  streamOptions: typedPermissive(z.unknown()).optional()
 });
 var abortAgentThreadResponseSchema = z.object({
   aborted: z.boolean()
 });
-var observeAgentResponseSchema = z.any();
+var observeAgentResponseSchema = z.unknown();
 
 var agentFeaturesSchema = z.object({
   tools: z.boolean().optional(),
@@ -2068,7 +2097,11 @@ var RESERVED_CONTEXT_KEYS = /* @__PURE__ */ new Set([
   MASTRA_USER_ROLES_KEY,
   MASTRA_AUTH_TOKEN_KEY,
   MASTRA_IS_STUDIO_KEY,
-  MASTRA_AUTH_MODE_KEY
+  MASTRA_AUTH_MODE_KEY,
+  // Tenant scope must be established server-side, never self-asserted by a
+  // client. The trusted-actor FGA gate keys off `organizationId`, so a
+  // body-supplied value must not be merged into the request context.
+  "organizationId"
 ]);
 function isReservedRequestContextKey(key) {
   return RESERVED_CONTEXT_KEYS.has(key);
@@ -2229,6 +2262,13 @@ function parseFilters(filters) {
 function getEffectiveResourceId(requestContext, clientResourceId) {
   const contextResourceId = requestContext?.get(MASTRA_RESOURCE_ID_KEY);
   return contextResourceId || clientResourceId;
+}
+function requireEffectiveResourceId(effectiveResourceId) {
+  if (!effectiveResourceId) {
+    throw new HTTPException$1(400, {
+      message: "A resource ID is required when using memory. Provide memory.resource in the request body, or configure server auth with mapUserToResourceId to derive it from the authenticated user."
+    });
+  }
 }
 function getEffectiveThreadId(requestContext, clientThreadId) {
   const contextThreadId = requestContext?.get(MASTRA_THREAD_ID_KEY);
@@ -3811,9 +3851,9 @@ var require_json_schema_traverse = __commonJS$2({
   }
 });
 
-// ../schema-compat/dist/chunk-RMMKMUYK.js
+// ../schema-compat/dist/chunk-FIHBR42C.js
 var require_code = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/codegen/code.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/codegen/code.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.regexpCode = exports.getEsmExportName = exports.getProperty = exports.safeStringify = exports.stringify = exports.strConcat = exports.addCodeArg = exports.str = exports._ = exports.nil = exports._Code = exports.Name = exports.IDENTIFIER = exports._CodeOrName = void 0;
     var _CodeOrName = class {
@@ -3964,7 +4004,7 @@ var require_code = __commonJS$2({
   }
 });
 var require_scope = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/codegen/scope.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/codegen/scope.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.ValueScope = exports.ValueScopeName = exports.Scope = exports.varKinds = exports.UsedValueState = void 0;
     var code_1 = require_code();
@@ -4106,7 +4146,7 @@ var require_scope = __commonJS$2({
   }
 });
 var require_codegen = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/codegen/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/codegen/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.or = exports.and = exports.not = exports.CodeGen = exports.operators = exports.varKinds = exports.ValueScopeName = exports.ValueScope = exports.Scope = exports.Name = exports.regexpCode = exports.stringify = exports.getProperty = exports.nil = exports.strConcat = exports.str = exports._ = void 0;
     var code_1 = require_code();
@@ -4823,7 +4863,7 @@ var require_codegen = __commonJS$2({
   }
 });
 var require_util = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/util.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/util.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.checkStrictMode = exports.getErrorPath = exports.Type = exports.useFunc = exports.setEvaluated = exports.evaluatedPropsToName = exports.mergeEvaluated = exports.eachItem = exports.unescapeJsonPointer = exports.escapeJsonPointer = exports.escapeFragment = exports.unescapeFragment = exports.schemaRefOrVal = exports.schemaHasRulesButRef = exports.schemaHasRules = exports.checkUnknownRules = exports.alwaysValidSchema = exports.toHash = void 0;
     var codegen_1 = require_codegen();
@@ -4987,7 +5027,7 @@ var require_util = __commonJS$2({
   }
 });
 var require_names = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/names.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/names.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var names = {
@@ -5023,7 +5063,7 @@ var require_names = __commonJS$2({
   }
 });
 var require_errors = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/errors.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/errors.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.extendErrors = exports.resetErrorsCount = exports.reportExtraError = exports.reportError = exports.keyword$DataError = exports.keywordError = void 0;
     var codegen_1 = require_codegen();
@@ -5142,7 +5182,7 @@ var require_errors = __commonJS$2({
   }
 });
 var require_boolSchema = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/validate/boolSchema.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/validate/boolSchema.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.boolOrEmptySchema = exports.topBoolOrEmptySchema = void 0;
     var errors_1 = require_errors();
@@ -5190,7 +5230,7 @@ var require_boolSchema = __commonJS$2({
   }
 });
 var require_rules = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/rules.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/rules.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.getRules = exports.isJSONType = void 0;
     var _jsonTypes = ["string", "number", "integer", "boolean", "null", "object", "array"];
@@ -5218,7 +5258,7 @@ var require_rules = __commonJS$2({
   }
 });
 var require_applicability = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/validate/applicability.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/validate/applicability.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.shouldUseRule = exports.shouldUseGroup = exports.schemaHasRulesForType = void 0;
     function schemaHasRulesForType({ schema, self }, type) {
@@ -5238,7 +5278,7 @@ var require_applicability = __commonJS$2({
   }
 });
 var require_dataType = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/validate/dataType.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/validate/dataType.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.reportTypeError = exports.checkDataTypes = exports.checkDataType = exports.coerceAndCheckDataType = exports.getJSONTypes = exports.getSchemaTypes = exports.DataType = void 0;
     var rules_1 = require_rules();
@@ -5419,7 +5459,7 @@ var require_dataType = __commonJS$2({
   }
 });
 var require_defaults = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/validate/defaults.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/validate/defaults.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.assignDefaults = void 0;
     var codegen_1 = require_codegen();
@@ -5453,7 +5493,7 @@ var require_defaults = __commonJS$2({
   }
 });
 var require_code2 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/code.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/code.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.validateUnion = exports.validateArray = exports.usePattern = exports.callValidateCode = exports.schemaProperties = exports.allSchemaProperties = exports.noPropertyInData = exports.propertyInData = exports.isOwnProperty = exports.hasPropFunc = exports.reportMissingProp = exports.checkMissingProp = exports.checkReportMissingProp = void 0;
     var codegen_1 = require_codegen();
@@ -5583,7 +5623,7 @@ var require_code2 = __commonJS$2({
   }
 });
 var require_keyword = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/validate/keyword.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/validate/keyword.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.validateKeywordUsage = exports.validSchemaType = exports.funcKeywordCode = exports.macroKeywordCode = void 0;
     var codegen_1 = require_codegen();
@@ -5698,7 +5738,7 @@ var require_keyword = __commonJS$2({
   }
 });
 var require_subschema = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/validate/subschema.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/validate/subschema.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.extendSubschemaMode = exports.extendSubschemaData = exports.getSubschema = void 0;
     var codegen_1 = require_codegen();
@@ -5810,7 +5850,7 @@ var require_fast_deep_equal = __commonJS$2({
   }
 });
 var require_resolve = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/resolve.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/resolve.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.getSchemaRefs = exports.resolveUrl = exports.normalizeId = exports._getFullPath = exports.getFullPath = exports.inlineRef = void 0;
     var util_1 = require_util();
@@ -5963,7 +6003,7 @@ var require_resolve = __commonJS$2({
   }
 });
 var require_validate = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/validate/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/validate/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.getData = exports.KeywordCxt = exports.validateFunctionCode = void 0;
     var boolSchema_1 = require_boolSchema();
@@ -6467,7 +6507,7 @@ var require_validate = __commonJS$2({
   }
 });
 var require_validation_error = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/runtime/validation_error.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/runtime/validation_error.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var ValidationError = class extends Error {
       constructor(errors) {
@@ -6480,7 +6520,7 @@ var require_validation_error = __commonJS$2({
   }
 });
 var require_ref_error = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/ref_error.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/ref_error.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var resolve_1 = require_resolve();
     var MissingRefError = class extends Error {
@@ -6494,7 +6534,7 @@ var require_ref_error = __commonJS$2({
   }
 });
 var require_compile = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/compile/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/compile/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.resolveSchema = exports.getCompilingSchema = exports.resolveRef = exports.compileSchema = exports.SchemaEnv = void 0;
     var codegen_1 = require_codegen();
@@ -6715,7 +6755,7 @@ var require_compile = __commonJS$2({
   }
 });
 var require_data = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/data.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/data.json"(exports, module) {
     module.exports = {
       $id: "https://raw.githubusercontent.com/ajv-validator/ajv/master/lib/refs/data.json#",
       description: "Meta-schema for $data reference (JSON AnySchema extension proposal)",
@@ -6732,7 +6772,7 @@ var require_data = __commonJS$2({
   }
 });
 var require_utils$1 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/fast-uri/3.1.2/bcd0697d141fc3b3e32644d3a3d4ad876fc0adb0cb0218a3d121a89cd3c9dc15/node_modules/fast-uri/lib/utils.js"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/fast-uri/3.1.4/7a4a15ca6e52b43729e575308419a557aad60270ad0b69ef14852015b4b55d46/node_modules/fast-uri/lib/utils.js"(exports, module) {
     var isUUID = RegExp.prototype.test.bind(/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/iu);
     var isIPv4 = RegExp.prototype.test.bind(/^(?:(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]\d|\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d{2}|[1-9]\d|\d)$/u);
     var isHexPair = RegExp.prototype.test.bind(/^[\da-f]{2}$/iu);
@@ -7042,7 +7082,7 @@ var require_utils$1 = __commonJS$2({
   }
 });
 var require_schemes = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/fast-uri/3.1.2/bcd0697d141fc3b3e32644d3a3d4ad876fc0adb0cb0218a3d121a89cd3c9dc15/node_modules/fast-uri/lib/schemes.js"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/fast-uri/3.1.4/7a4a15ca6e52b43729e575308419a557aad60270ad0b69ef14852015b4b55d46/node_modules/fast-uri/lib/schemes.js"(exports, module) {
     var { isUUID } = require_utils$1();
     var URN_REG = /([\da-z][\d\-a-z]{0,31}):((?:[\w!$'()*+,\-.:;=@]|%[\da-f]{2})+)/iu;
     var supportedSchemeNames = (
@@ -7249,7 +7289,7 @@ var require_schemes = __commonJS$2({
   }
 });
 var require_fast_uri = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/fast-uri/3.1.2/bcd0697d141fc3b3e32644d3a3d4ad876fc0adb0cb0218a3d121a89cd3c9dc15/node_modules/fast-uri/index.js"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/fast-uri/3.1.4/7a4a15ca6e52b43729e575308419a557aad60270ad0b69ef14852015b4b55d46/node_modules/fast-uri/index.js"(exports, module) {
     var { normalizeIPv6, removeDotSegments, recomposeAuthority, normalizePercentEncoding, normalizePathEncoding, escapePreservingEscapes, reescapeHostDelimiters, isIPv4, nonSimpleDomain } = require_utils$1();
     var { SCHEMES, getSchemeHandler } = require_schemes();
     function normalize(uri, options) {
@@ -7389,6 +7429,7 @@ var require_fast_uri = __commonJS$2({
       return uriTokens.join("");
     }
     var URI_PARSE = /^(?:([^#/:?]+):)?(?:\/\/((?:([^#/?@]*)@)?(\[[^#/?\]]+\]|[^#/:?]*)(?::(\d*))?))?([^#?]*)(?:\?([^#]*))?(?:#((?:.|[\n\r])*))?/u;
+    var AUTHORITY_PREFIX = /^(?:[^#/:?]+:)?\/\/([^/?#]*)/;
     function getParseError(parsed, matches) {
       if (matches[2] !== void 0 && parsed.path && parsed.path[0] !== "/") {
         return 'URI path must start with "/" when authority is present.';
@@ -7417,6 +7458,11 @@ var require_fast_uri = __commonJS$2({
         } else {
           uri = "//" + uri;
         }
+      }
+      const authorityMatch = uri.match(AUTHORITY_PREFIX);
+      if (authorityMatch !== null && authorityMatch[1].indexOf("\\") !== -1) {
+        parsed.error = "URI authority must not contain a literal backslash.";
+        malformedAuthorityOrPort = true;
       }
       const matches = uri.match(URI_PARSE);
       if (matches) {
@@ -7461,7 +7507,7 @@ var require_fast_uri = __commonJS$2({
         if (!options.unicodeSupport && (!schemeHandler || !schemeHandler.unicodeSupport)) {
           if (parsed.host && (options.domainHost || schemeHandler && schemeHandler.domainHost) && isIP === false && nonSimpleDomain(parsed.host)) {
             try {
-              parsed.host = URL.domainToASCII(parsed.host.toLowerCase());
+              parsed.host = new URL("http://" + parsed.host).hostname;
             } catch (e) {
               parsed.error = parsed.error || "Host's domain name can not be converted to ASCII: " + e;
             }
@@ -7532,7 +7578,7 @@ var require_fast_uri = __commonJS$2({
   }
 });
 var require_uri = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/runtime/uri.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/runtime/uri.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var uri = require_fast_uri();
     uri.code = 'require("ajv/dist/runtime/uri").default';
@@ -7540,7 +7586,7 @@ var require_uri = __commonJS$2({
   }
 });
 var require_core = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/core.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/core.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.CodeGen = exports.Name = exports.nil = exports.stringify = exports.str = exports._ = exports.KeywordCxt = void 0;
     var validate_1 = require_validate();
@@ -8148,7 +8194,7 @@ var require_core = __commonJS$2({
   }
 });
 var require_id = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/core/id.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/core/id.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var def = {
       keyword: "id",
@@ -8160,7 +8206,7 @@ var require_id = __commonJS$2({
   }
 });
 var require_ref = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/core/ref.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/core/ref.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.callRef = exports.getValidate = void 0;
     var ref_error_1 = require_ref_error();
@@ -8279,7 +8325,7 @@ var require_ref = __commonJS$2({
   }
 });
 var require_core2 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/core/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/core/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var id_1 = require_id();
     var ref_1 = require_ref();
@@ -8297,7 +8343,7 @@ var require_core2 = __commonJS$2({
   }
 });
 var require_limitNumber = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/limitNumber.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/limitNumber.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var ops = codegen_1.operators;
@@ -8326,7 +8372,7 @@ var require_limitNumber = __commonJS$2({
   }
 });
 var require_multipleOf = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/multipleOf.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/multipleOf.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var error = {
@@ -8351,7 +8397,7 @@ var require_multipleOf = __commonJS$2({
   }
 });
 var require_ucs2length = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/runtime/ucs2length.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/runtime/ucs2length.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     function ucs2length(str) {
       const len = str.length;
@@ -8374,7 +8420,7 @@ var require_ucs2length = __commonJS$2({
   }
 });
 var require_limitLength = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/limitLength.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/limitLength.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -8403,7 +8449,7 @@ var require_limitLength = __commonJS$2({
   }
 });
 var require_pattern = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/pattern.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/pattern.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var code_1 = require_code2();
     var util_1 = require_util();
@@ -8437,7 +8483,7 @@ var require_pattern = __commonJS$2({
   }
 });
 var require_limitProperties = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/limitProperties.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/limitProperties.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var error = {
@@ -8463,7 +8509,7 @@ var require_limitProperties = __commonJS$2({
   }
 });
 var require_required = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/required.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/required.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var code_1 = require_code2();
     var codegen_1 = require_codegen();
@@ -8542,7 +8588,7 @@ var require_required = __commonJS$2({
   }
 });
 var require_limitItems = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/limitItems.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/limitItems.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var error = {
@@ -8568,7 +8614,7 @@ var require_limitItems = __commonJS$2({
   }
 });
 var require_equal = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/runtime/equal.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/runtime/equal.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var equal = require_fast_deep_equal();
     equal.code = 'require("ajv/dist/runtime/equal").default';
@@ -8576,7 +8622,7 @@ var require_equal = __commonJS$2({
   }
 });
 var require_uniqueItems = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/uniqueItems.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/uniqueItems.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var dataType_1 = require_dataType();
     var codegen_1 = require_codegen();
@@ -8640,7 +8686,7 @@ var require_uniqueItems = __commonJS$2({
   }
 });
 var require_const = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/const.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/const.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -8666,7 +8712,7 @@ var require_const = __commonJS$2({
   }
 });
 var require_enum = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/enum.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/enum.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -8712,7 +8758,7 @@ var require_enum = __commonJS$2({
   }
 });
 var require_validation = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var limitNumber_1 = require_limitNumber();
     var multipleOf_1 = require_multipleOf();
@@ -8747,7 +8793,7 @@ var require_validation = __commonJS$2({
   }
 });
 var require_additionalItems = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/additionalItems.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/additionalItems.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.validateAdditionalItems = void 0;
     var codegen_1 = require_codegen();
@@ -8797,7 +8843,7 @@ var require_additionalItems = __commonJS$2({
   }
 });
 var require_items = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/items.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/items.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.validateTuple = void 0;
     var codegen_1 = require_codegen();
@@ -8851,7 +8897,7 @@ var require_items = __commonJS$2({
   }
 });
 var require_prefixItems = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/prefixItems.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/prefixItems.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var items_1 = require_items();
     var def = {
@@ -8865,7 +8911,7 @@ var require_prefixItems = __commonJS$2({
   }
 });
 var require_items2020 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/items2020.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/items2020.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -8897,7 +8943,7 @@ var require_items2020 = __commonJS$2({
   }
 });
 var require_contains = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/contains.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/contains.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -8988,7 +9034,7 @@ var require_contains = __commonJS$2({
   }
 });
 var require_dependencies = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/dependencies.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/dependencies.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.validateSchemaDeps = exports.validatePropertyDeps = exports.error = void 0;
     var codegen_1 = require_codegen();
@@ -9079,7 +9125,7 @@ var require_dependencies = __commonJS$2({
   }
 });
 var require_propertyNames = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/propertyNames.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/propertyNames.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -9119,7 +9165,7 @@ var require_propertyNames = __commonJS$2({
   }
 });
 var require_additionalProperties = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/additionalProperties.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/additionalProperties.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var code_1 = require_code2();
     var codegen_1 = require_codegen();
@@ -9222,7 +9268,7 @@ var require_additionalProperties = __commonJS$2({
   }
 });
 var require_properties = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/properties.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/properties.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var validate_1 = require_validate();
     var code_1 = require_code2();
@@ -9277,7 +9323,7 @@ var require_properties = __commonJS$2({
   }
 });
 var require_patternProperties = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/patternProperties.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/patternProperties.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var code_1 = require_code2();
     var codegen_1 = require_codegen();
@@ -9348,7 +9394,7 @@ var require_patternProperties = __commonJS$2({
   }
 });
 var require_not = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/not.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/not.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var util_1 = require_util();
     var def = {
@@ -9376,7 +9422,7 @@ var require_not = __commonJS$2({
   }
 });
 var require_anyOf = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/anyOf.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/anyOf.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var code_1 = require_code2();
     var def = {
@@ -9390,7 +9436,7 @@ var require_anyOf = __commonJS$2({
   }
 });
 var require_oneOf = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/oneOf.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/oneOf.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -9445,7 +9491,7 @@ var require_oneOf = __commonJS$2({
   }
 });
 var require_allOf = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/allOf.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/allOf.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var util_1 = require_util();
     var def = {
@@ -9469,7 +9515,7 @@ var require_allOf = __commonJS$2({
   }
 });
 var require_if = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/if.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/if.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -9535,7 +9581,7 @@ var require_if = __commonJS$2({
   }
 });
 var require_thenElse = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/thenElse.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/thenElse.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var util_1 = require_util();
     var def = {
@@ -9550,7 +9596,7 @@ var require_thenElse = __commonJS$2({
   }
 });
 var require_applicator = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var additionalItems_1 = require_additionalItems();
     var prefixItems_1 = require_prefixItems();
@@ -9595,7 +9641,7 @@ var require_applicator = __commonJS$2({
   }
 });
 var require_format = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/format/format.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/format/format.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var error = {
@@ -9682,7 +9728,7 @@ var require_format = __commonJS$2({
   }
 });
 var require_format2 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/format/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/format/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var format_1 = require_format();
     var format = [format_1.default];
@@ -9690,7 +9736,7 @@ var require_format2 = __commonJS$2({
   }
 });
 var require_metadata = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/metadata.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/metadata.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.contentVocabulary = exports.metadataVocabulary = void 0;
     exports.metadataVocabulary = [
@@ -9710,7 +9756,7 @@ var require_metadata = __commonJS$2({
   }
 });
 var require_draft7 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/draft7.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/draft7.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var core_1 = require_core2();
     var validation_1 = require_validation();
@@ -9729,7 +9775,7 @@ var require_draft7 = __commonJS$2({
   }
 });
 var require_types$1 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/discriminator/types.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/discriminator/types.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.DiscrError = void 0;
     var DiscrError;
@@ -9740,7 +9786,7 @@ var require_types$1 = __commonJS$2({
   }
 });
 var require_discriminator = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/discriminator/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/discriminator/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var types_1 = require_types$1();
@@ -9842,7 +9888,7 @@ var require_discriminator = __commonJS$2({
   }
 });
 var require_json_schema_draft_07 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-draft-07.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-draft-07.json"(exports, module) {
     module.exports = {
       $schema: "http://json-schema.org/draft-07/schema#",
       $id: "http://json-schema.org/draft-07/schema#",
@@ -9997,7 +10043,7 @@ var require_json_schema_draft_07 = __commonJS$2({
   }
 });
 var require_ajv = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/ajv.js"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/ajv.js"(exports, module) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.MissingRefError = exports.ValidationError = exports.CodeGen = exports.Name = exports.nil = exports.stringify = exports.str = exports._ = exports.KeywordCxt = exports.Ajv = void 0;
     var core_1 = require_core();
@@ -10064,7 +10110,7 @@ var require_ajv = __commonJS$2({
   }
 });
 var require_dynamicAnchor = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/dynamic/dynamicAnchor.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/dynamic/dynamicAnchor.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.dynamicAnchor = void 0;
     var codegen_1 = require_codegen();
@@ -10096,7 +10142,7 @@ var require_dynamicAnchor = __commonJS$2({
   }
 });
 var require_dynamicRef = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/dynamic/dynamicRef.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/dynamic/dynamicRef.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.dynamicRef = void 0;
     var codegen_1 = require_codegen();
@@ -10139,7 +10185,7 @@ var require_dynamicRef = __commonJS$2({
   }
 });
 var require_recursiveAnchor = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/dynamic/recursiveAnchor.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/dynamic/recursiveAnchor.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var dynamicAnchor_1 = require_dynamicAnchor();
     var util_1 = require_util();
@@ -10157,7 +10203,7 @@ var require_recursiveAnchor = __commonJS$2({
   }
 });
 var require_recursiveRef = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/dynamic/recursiveRef.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/dynamic/recursiveRef.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var dynamicRef_1 = require_dynamicRef();
     var def = {
@@ -10169,7 +10215,7 @@ var require_recursiveRef = __commonJS$2({
   }
 });
 var require_dynamic = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/dynamic/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/dynamic/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var dynamicAnchor_1 = require_dynamicAnchor();
     var dynamicRef_1 = require_dynamicRef();
@@ -10180,7 +10226,7 @@ var require_dynamic = __commonJS$2({
   }
 });
 var require_dependentRequired = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/dependentRequired.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/dependentRequired.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var dependencies_1 = require_dependencies();
     var def = {
@@ -10194,7 +10240,7 @@ var require_dependentRequired = __commonJS$2({
   }
 });
 var require_dependentSchemas = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/applicator/dependentSchemas.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/applicator/dependentSchemas.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var dependencies_1 = require_dependencies();
     var def = {
@@ -10207,7 +10253,7 @@ var require_dependentSchemas = __commonJS$2({
   }
 });
 var require_limitContains = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/validation/limitContains.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/validation/limitContains.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var util_1 = require_util();
     var def = {
@@ -10224,7 +10270,7 @@ var require_limitContains = __commonJS$2({
   }
 });
 var require_next = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/next.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/next.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var dependentRequired_1 = require_dependentRequired();
     var dependentSchemas_1 = require_dependentSchemas();
@@ -10234,7 +10280,7 @@ var require_next = __commonJS$2({
   }
 });
 var require_unevaluatedProperties = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/unevaluated/unevaluatedProperties.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/unevaluated/unevaluatedProperties.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -10297,7 +10343,7 @@ var require_unevaluatedProperties = __commonJS$2({
   }
 });
 var require_unevaluatedItems = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/unevaluated/unevaluatedItems.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/unevaluated/unevaluatedItems.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var codegen_1 = require_codegen();
     var util_1 = require_util();
@@ -10338,7 +10384,7 @@ var require_unevaluatedItems = __commonJS$2({
   }
 });
 var require_unevaluated = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/unevaluated/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/unevaluated/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var unevaluatedProperties_1 = require_unevaluatedProperties();
     var unevaluatedItems_1 = require_unevaluatedItems();
@@ -10347,7 +10393,7 @@ var require_unevaluated = __commonJS$2({
   }
 });
 var require_draft2020 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/vocabularies/draft2020.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/vocabularies/draft2020.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var core_1 = require_core2();
     var validation_1 = require_validation();
@@ -10372,7 +10418,7 @@ var require_draft2020 = __commonJS$2({
   }
 });
 var require_schema = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/schema.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/schema.json"(exports, module) {
     module.exports = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $id: "https://json-schema.org/draft/2020-12/schema",
@@ -10430,7 +10476,7 @@ var require_schema = __commonJS$2({
   }
 });
 var require_applicator2 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/meta/applicator.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/meta/applicator.json"(exports, module) {
     module.exports = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $id: "https://json-schema.org/draft/2020-12/meta/applicator",
@@ -10481,7 +10527,7 @@ var require_applicator2 = __commonJS$2({
   }
 });
 var require_unevaluated2 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/meta/unevaluated.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/meta/unevaluated.json"(exports, module) {
     module.exports = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $id: "https://json-schema.org/draft/2020-12/meta/unevaluated",
@@ -10499,7 +10545,7 @@ var require_unevaluated2 = __commonJS$2({
   }
 });
 var require_content = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/meta/content.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/meta/content.json"(exports, module) {
     module.exports = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $id: "https://json-schema.org/draft/2020-12/meta/content",
@@ -10518,7 +10564,7 @@ var require_content = __commonJS$2({
   }
 });
 var require_core3 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/meta/core.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/meta/core.json"(exports, module) {
     module.exports = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $id: "https://json-schema.org/draft/2020-12/meta/core",
@@ -10572,7 +10618,7 @@ var require_core3 = __commonJS$2({
   }
 });
 var require_format_annotation = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/meta/format-annotation.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/meta/format-annotation.json"(exports, module) {
     module.exports = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $id: "https://json-schema.org/draft/2020-12/meta/format-annotation",
@@ -10589,7 +10635,7 @@ var require_format_annotation = __commonJS$2({
   }
 });
 var require_meta_data = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/meta/meta-data.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/meta/meta-data.json"(exports, module) {
     module.exports = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $id: "https://json-schema.org/draft/2020-12/meta/meta-data",
@@ -10628,7 +10674,7 @@ var require_meta_data = __commonJS$2({
   }
 });
 var require_validation2 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/meta/validation.json"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/meta/validation.json"(exports, module) {
     module.exports = {
       $schema: "https://json-schema.org/draft/2020-12/schema",
       $id: "https://json-schema.org/draft/2020-12/meta/validation",
@@ -10721,7 +10767,7 @@ var require_validation2 = __commonJS$2({
   }
 });
 var require_json_schema_2020_12 = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/refs/json-schema-2020-12/index.js"(exports) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/refs/json-schema-2020-12/index.js"(exports) {
     Object.defineProperty(exports, "__esModule", { value: true });
     var metaSchema = require_schema();
     var applicator = require_applicator2();
@@ -10752,7 +10798,7 @@ var require_json_schema_2020_12 = __commonJS$2({
   }
 });
 var require__ = __commonJS$2({
-  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/972ff112ede971abcad3b1ad0f8fabf6c732e101d4dc81ce549973763d19cae2/node_modules/ajv/dist/2020.js"(exports, module) {
+  "../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/ajv/8.20.0/c6b8e08046f415c29cce032dd0b2d6bb3a5ea0224f64b7de77f78cf4b40ba41e/node_modules/ajv/dist/2020.js"(exports, module) {
     Object.defineProperty(exports, "__esModule", { value: true });
     exports.MissingRefError = exports.ValidationError = exports.CodeGen = exports.Name = exports.nil = exports.stringify = exports.str = exports._ = exports.KeywordCxt = exports.Ajv2020 = void 0;
     var core_1 = require_core();
@@ -16313,6 +16359,72 @@ function mergeBodyRequestContext(serverRequestContext, bodyRequestContext) {
     }
   }
 }
+function normalizePublicExecutionOptions(options, serverRequestContext) {
+  if (!options || typeof options !== "object" || Array.isArray(options)) return void 0;
+  const { actor: _actor, requestContext, ...normalized } = options;
+  mergeBodyRequestContext(serverRequestContext, requestContext);
+  return { ...normalized, requestContext: serverRequestContext };
+}
+function hasSuspendedToolCall(snapshot, toolCallId) {
+  const resumeTarget = snapshot.resumeLabels?.[toolCallId];
+  const resumeStep = resumeTarget?.stepId ? snapshot.context?.[resumeTarget.stepId] : void 0;
+  if (resumeStep?.status === "suspended" && (resumeStep.suspendPayload?.requireToolApproval || resumeStep.suspendPayload?.toolCallSuspended || resumeStep.suspendPayload?.toolCallId)) {
+    return true;
+  }
+  const visit = (value) => {
+    if (!value || typeof value !== "object") return false;
+    if (Array.isArray(value)) return value.some(visit);
+    const record = value;
+    const payload = record.suspendPayload;
+    if (record.status === "suspended" && (payload?.requireToolApproval?.toolCallId === toolCallId || payload?.toolCallId === toolCallId)) {
+      return true;
+    }
+    return Object.values(record).some(visit);
+  };
+  return visit(snapshot.context);
+}
+async function validateDurableToolCallAccess({
+  mastra,
+  agent,
+  runId,
+  toolCallId,
+  requestContext
+}) {
+  if (!isDurableAgentLike(agent)) return;
+  const workflowsStore = await mastra.getStorage()?.getStore("workflows");
+  const workflowRun = await workflowsStore?.getWorkflowRunById({
+    workflowName: DurableStepIds.AGENTIC_LOOP,
+    runId
+  });
+  if (!workflowRun) {
+    throw new HTTPException$1(403, { message: "Access denied: durable run belongs to a different resource" });
+  }
+  let snapshot = workflowRun.snapshot;
+  if (typeof snapshot === "string") {
+    try {
+      snapshot = JSON.parse(snapshot);
+    } catch {
+      snapshot = void 0;
+    }
+  }
+  const input = snapshot?.context?.input;
+  const persistedResourceIds = new Set(
+    [
+      workflowRun.resourceId,
+      input?.state?.resourceId,
+      input?.messageListState?.memoryInfo?.resourceId,
+      input?.requestContextEntries?.[MASTRA_RESOURCE_ID_KEY]
+    ].filter((resourceId) => typeof resourceId === "string" && resourceId.length > 0)
+  );
+  const effectiveResourceId = getEffectiveResourceId(requestContext, void 0);
+  const [persistedResourceId] = persistedResourceIds;
+  if (persistedResourceIds.size > 1 || persistedResourceId && persistedResourceId !== effectiveResourceId) {
+    throw new HTTPException$1(403, { message: "Access denied: durable run belongs to a different resource" });
+  }
+  if (!snapshot || snapshot.status !== "suspended" || input?.agentId !== agent.id || !hasSuspendedToolCall(snapshot, toolCallId)) {
+    throw new HTTPException$1(403, { message: "Access denied: tool call is not suspended on this durable run" });
+  }
+}
 function isProviderConnected(providerId, customProviders) {
   const cleanId = providerId.includes(".") ? providerId.split(".")[0] : providerId;
   let provider = PROVIDER_REGISTRY[cleanId];
@@ -17061,7 +17173,7 @@ var GENERATE_AGENT_ROUTE = createRoute$1({
   requiresPermission: MastraFGAPermissions2.AGENTS_EXECUTE,
   handler: async ({ agentId, mastra, abortSignal, requestContext: serverRequestContext, ...params }) => {
     try {
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, versions, ...rest } = params;
       validateBody$1({ messages });
       const versionOptions = extractVersionOptions(
@@ -17081,6 +17193,7 @@ var GENERATE_AGENT_ROUTE = createRoute$1({
       if (memoryOption) {
         const clientThreadId = typeof memoryOption.thread === "string" ? memoryOption.thread : memoryOption.thread?.id;
         const effectiveResourceId = getEffectiveResourceId(serverRequestContext, memoryOption.resource);
+        requireEffectiveResourceId(effectiveResourceId);
         const effectiveThreadId = getEffectiveThreadId(serverRequestContext, clientThreadId);
         if (effectiveThreadId) {
           const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
@@ -17107,6 +17220,8 @@ var GENERATE_AGENT_ROUTE = createRoute$1({
       const { structuredOutput, ...restOptions } = rest;
       const options = {
         ...restOptions,
+        // Schema validates context permissively; runtime values are ModelMessages.
+        context: restOptions.context,
         requestContext: serverRequestContext,
         memory: authorizedMemoryOption,
         abortSignal
@@ -17137,7 +17252,7 @@ var GENERATE_LEGACY_ROUTE = createRoute$1({
         versionOptions: extractVersionOptions(requestContext),
         requestContext
       });
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const { messages, resourceId, resourceid, threadId, ...rest } = params;
       const clientResourceId = resourceId ?? resourceid;
       const effectiveResourceId = getEffectiveResourceId(requestContext, clientResourceId);
@@ -17193,7 +17308,7 @@ var STREAM_GENERATE_LEGACY_ROUTE = createRoute$1({
         versionOptions: extractVersionOptions(requestContext),
         requestContext
       });
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const { messages, resourceId, resourceid, threadId, ...rest } = params;
       const clientResourceId = resourceId ?? resourceid;
       const effectiveResourceId = getEffectiveResourceId(requestContext, clientResourceId);
@@ -17224,17 +17339,22 @@ var STREAM_GENERATE_LEGACY_ROUTE = createRoute$1({
         resourceId: effectiveResourceId ?? "",
         threadId: effectiveThreadId ?? ""
       });
-      const streamResponse = rest.output ? streamResult.toTextStreamResponse() : streamResult.toDataStreamResponse({
-        sendUsage: true,
-        sendReasoning: true,
-        getErrorMessage: (error) => {
-          if (error instanceof Error) {
-            const safeMessage = error.message.replace(/([A-Za-z]:)?[\/][^\s,)]+/g, "<path>").replace(/\s+at\s+[^\n]*/g, "").replace(/Response body:.*/s, "").trim();
-            return `An error occurred while processing your request. ${safeMessage || "Unknown error"}`;
+      const streamResponse = rest.output ? streamResult.toTextStreamResponse() : (
+        // Without `output`, streamLegacy returns a StreamTextResult which has
+        // toDataStreamResponse; TS resolves the object-stream overload because
+        // `output` is optionally typed on the body schema.
+        streamResult.toDataStreamResponse({
+          sendUsage: true,
+          sendReasoning: true,
+          getErrorMessage: (error) => {
+            if (error instanceof Error) {
+              const safeMessage = error.message.replace(/([A-Za-z]:)?[\/][^\s,)]+/g, "<path>").replace(/\s+at\s+[^\n]*/g, "").replace(/Response body:.*/s, "").trim();
+              return `An error occurred while processing your request. ${safeMessage || "Unknown error"}`;
+            }
+            return "An error occurred while processing your request.";
           }
-          return "An error occurred while processing your request.";
-        }
-      });
+        })
+      );
       return streamResponse;
     } catch (error) {
       return handleError$2(error, "error streaming agent response");
@@ -17330,7 +17450,7 @@ var STREAM_GENERATE_ROUTE = createRoute$1({
   requiresPermission: MastraFGAPermissions2.AGENTS_EXECUTE,
   handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
     try {
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, versions, ...rest } = params;
       validateBody$1({ messages });
       const versionOptions = extractVersionOptions(
@@ -17350,6 +17470,7 @@ var STREAM_GENERATE_ROUTE = createRoute$1({
       if (memoryOption) {
         const clientThreadId = typeof memoryOption.thread === "string" ? memoryOption.thread : memoryOption.thread?.id;
         const effectiveResourceId = getEffectiveResourceId(serverRequestContext, memoryOption.resource);
+        requireEffectiveResourceId(effectiveResourceId);
         const effectiveThreadId = getEffectiveThreadId(serverRequestContext, clientThreadId);
         if (effectiveThreadId) {
           const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
@@ -17393,7 +17514,7 @@ var STREAM_GENERATE_ROUTE = createRoute$1({
 var sendAgentSignalResponseSchema = z.object({
   accepted: z.literal(true),
   runId: z.string(),
-  signal: z.any().optional()
+  signal: z.unknown().optional()
 });
 function handleSignalRoutingError(error, defaultMessage) {
   if (error instanceof MastraError$1 && error.category === ErrorCategory.USER && !error.status && !error.details?.status) {
@@ -17428,7 +17549,7 @@ var SEND_AGENT_SIGNAL_ROUTE = createRoute$1({
     try {
       const idleStreamOptions = ifIdle?.streamOptions;
       const bodyRequestContext = idleStreamOptions?.requestContext;
-      mergeBodyRequestContext(serverRequestContext, bodyRequestContext);
+      const normalizedIdleStreamOptions = normalizePublicExecutionOptions(idleStreamOptions, serverRequestContext);
       const versionOptions = extractVersionOptions(serverRequestContext, bodyRequestContext);
       const agent = await getAgentFromSystem$1({
         mastra,
@@ -17436,14 +17557,17 @@ var SEND_AGENT_SIGNAL_ROUTE = createRoute$1({
         versionOptions,
         requestContext: serverRequestContext
       });
-      stashVersionOverrides(serverRequestContext, idleStreamOptions?.versions);
+      stashVersionOverrides(
+        serverRequestContext,
+        normalizedIdleStreamOptions?.versions
+      );
       ensureDefaultVersionStatus(serverRequestContext, versionOptions);
       const effectiveResourceId = getEffectiveResourceId(serverRequestContext, resourceId);
       const effectiveThreadId = getEffectiveThreadId(serverRequestContext, threadId);
       const ifIdleWithContext = {
         ifIdle: {
           ...ifIdle ?? {},
-          streamOptions: { ...idleStreamOptions ?? {}, requestContext: serverRequestContext }
+          streamOptions: { ...normalizedIdleStreamOptions ?? {}, requestContext: serverRequestContext }
         }
       };
       if (effectiveThreadId && effectiveResourceId) {
@@ -17499,7 +17623,7 @@ async function handleAgentMessageRoute({
 }) {
   const idleStreamOptions = ifIdle?.streamOptions;
   const bodyRequestContext = idleStreamOptions?.requestContext;
-  mergeBodyRequestContext(serverRequestContext, bodyRequestContext);
+  const normalizedIdleStreamOptions = normalizePublicExecutionOptions(idleStreamOptions, serverRequestContext);
   const versionOptions = extractVersionOptions(serverRequestContext, bodyRequestContext);
   const agent = await getAgentFromSystem$1({
     mastra,
@@ -17507,14 +17631,14 @@ async function handleAgentMessageRoute({
     versionOptions,
     requestContext: serverRequestContext
   });
-  stashVersionOverrides(serverRequestContext, idleStreamOptions?.versions);
+  stashVersionOverrides(serverRequestContext, normalizedIdleStreamOptions?.versions);
   ensureDefaultVersionStatus(serverRequestContext, versionOptions);
   const effectiveResourceId = getEffectiveResourceId(serverRequestContext, resourceId);
   const effectiveThreadId = getEffectiveThreadId(serverRequestContext, threadId);
   const ifIdleWithContext = {
     ifIdle: {
       ...ifIdle ?? {},
-      streamOptions: { ...idleStreamOptions ?? {}, requestContext: serverRequestContext }
+      streamOptions: { ...normalizedIdleStreamOptions ?? {}, requestContext: serverRequestContext }
     }
   };
   if (effectiveThreadId && effectiveResourceId) {
@@ -17746,7 +17870,7 @@ var STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute$1({
   requiresPermission: MastraFGAPermissions2.AGENTS_EXECUTE,
   handler: async ({ mastra, agentId, abortSignal, requestContext: serverRequestContext, ...params }) => {
     try {
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const { messages, memory: memoryOption, requestContext: bodyRequestContext, ...rest } = params;
       validateBody$1({ messages });
       const agent = await getAgentFromSystem$1({
@@ -17763,6 +17887,7 @@ var STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute$1({
       if (memoryOption) {
         const clientThreadId = typeof memoryOption.thread === "string" ? memoryOption.thread : memoryOption.thread?.id;
         const effectiveResourceId = getEffectiveResourceId(serverRequestContext, memoryOption.resource);
+        requireEffectiveResourceId(effectiveResourceId);
         const effectiveThreadId = getEffectiveThreadId(serverRequestContext, clientThreadId);
         if (effectiveThreadId && effectiveResourceId) {
           const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
@@ -17780,6 +17905,8 @@ var STREAM_UNTIL_IDLE_GENERATE_ROUTE = createRoute$1({
       const { structuredOutput, ...restOptions } = rest;
       const options = {
         ...restOptions,
+        // Schema validates context permissively; runtime values are ModelMessages.
+        context: restOptions.context,
         requestContext: serverRequestContext,
         memory: authorizedMemoryOption,
         abortSignal
@@ -17917,7 +18044,14 @@ var APPROVE_TOOL_CALL_ROUTE = createRoute$1({
       if (!params.toolCallId) {
         throw new HTTPException$1(400, { message: "Tool call id is required" });
       }
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
+      await validateDurableToolCallAccess({
+        mastra,
+        agent,
+        runId: params.runId,
+        toolCallId: params.toolCallId,
+        requestContext
+      });
       const streamResult = await agent.approveToolCall({
         ...params,
         requestContext,
@@ -17975,7 +18109,11 @@ var SEND_TOOL_APPROVAL_ROUTE = createRoute$1({
         throw new HTTPException$1(400, { message: "Tool call id is required" });
       }
       mergeBodyRequestContext(serverRequestContext, bodyRequestContext);
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
+      const normalizedStreamOptions = normalizePublicExecutionOptions(
+        params.streamOptions,
+        serverRequestContext
+      );
       const { effectiveResourceId, effectiveThreadId } = await validateSubscriptionToolCallThreadAccess({
         agent,
         requestContext: serverRequestContext,
@@ -17984,6 +18122,7 @@ var SEND_TOOL_APPROVAL_ROUTE = createRoute$1({
       });
       return await agent.sendToolApproval({
         ...params,
+        ...normalizedStreamOptions ? { streamOptions: normalizedStreamOptions } : {},
         resourceId: effectiveResourceId,
         threadId: effectiveThreadId,
         requestContext: serverRequestContext,
@@ -18071,7 +18210,14 @@ var DECLINE_TOOL_CALL_ROUTE = createRoute$1({
       if (!params.toolCallId) {
         throw new HTTPException$1(400, { message: "Tool call id is required" });
       }
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
+      await validateDurableToolCallAccess({
+        mastra,
+        agent,
+        runId: params.runId,
+        toolCallId: params.toolCallId,
+        requestContext
+      });
       const streamResult = await agent.declineToolCall({
         ...params,
         requestContext,
@@ -18101,7 +18247,7 @@ var RESUME_STREAM_ROUTE = createRoute$1({
       if (!params.runId) {
         throw new HTTPException$1(400, { message: "Run id is required" });
       }
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const {
         resumeData,
         runId,
@@ -18126,6 +18272,9 @@ var RESUME_STREAM_ROUTE = createRoute$1({
       let authorizedMemoryOption = memoryOption;
       const clientThreadId = typeof memoryOption?.thread === "string" ? memoryOption.thread : memoryOption?.thread?.id;
       const effectiveResourceId = getEffectiveResourceId(serverRequestContext, memoryOption?.resource);
+      if (memoryOption) {
+        requireEffectiveResourceId(effectiveResourceId);
+      }
       const effectiveThreadId = getEffectiveThreadId(serverRequestContext, clientThreadId);
       if (effectiveThreadId) {
         const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
@@ -18204,7 +18353,7 @@ var RECOVER_ROUTE = createRoute$1({
         agentId,
         versionOptions
       });
-      if (typeof agent.recover !== "function") {
+      if (!isDurableAgentLike(agent)) {
         throw new HTTPException$1(400, {
           message: "Agent does not support recover. Only durable agents (createDurableAgent) can recover runs."
         });
@@ -18242,7 +18391,7 @@ var RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute$1({
       if (!params.runId) {
         throw new HTTPException$1(400, { message: "Run id is required" });
       }
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const {
         resumeData,
         runId,
@@ -18261,18 +18410,15 @@ var RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute$1({
         agentId,
         versionOptions
       });
-      if (bodyRequestContext && typeof bodyRequestContext === "object") {
-        for (const [key, value] of Object.entries(bodyRequestContext)) {
-          if (serverRequestContext.get(key) === void 0) {
-            serverRequestContext.set(key, value);
-          }
-        }
-      }
+      mergeBodyRequestContext(serverRequestContext, bodyRequestContext);
       stashVersionOverrides(serverRequestContext, versions);
       ensureDefaultVersionStatus(serverRequestContext, versionOptions);
       let authorizedMemoryOption = memoryOption;
       const clientThreadId = typeof memoryOption?.thread === "string" ? memoryOption.thread : memoryOption?.thread?.id;
       const effectiveResourceId = getEffectiveResourceId(serverRequestContext, memoryOption?.resource);
+      if (memoryOption) {
+        requireEffectiveResourceId(effectiveResourceId);
+      }
       const effectiveThreadId = getEffectiveThreadId(serverRequestContext, clientThreadId);
       if (effectiveThreadId) {
         const memoryInstance = await agent.getMemory({ requestContext: serverRequestContext });
@@ -18305,6 +18451,8 @@ var RESUME_STREAM_UNTIL_IDLE_ROUTE = createRoute$1({
         runId,
         toolCallId,
         ...restOptions,
+        // Schema validates context permissively; runtime values are ModelMessages.
+        context: restOptions.context,
         requestContext: serverRequestContext,
         memory: authorizedMemoryOption,
         abortSignal
@@ -18340,7 +18488,14 @@ var APPROVE_TOOL_CALL_GENERATE_ROUTE = createRoute$1({
       if (!params.toolCallId) {
         throw new HTTPException$1(400, { message: "Tool call id is required" });
       }
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
+      await validateDurableToolCallAccess({
+        mastra,
+        agent,
+        runId: params.runId,
+        toolCallId: params.toolCallId,
+        requestContext
+      });
       const result = await agent.approveToolCallGenerate({
         ...params,
         requestContext,
@@ -18376,7 +18531,14 @@ var DECLINE_TOOL_CALL_GENERATE_ROUTE = createRoute$1({
       if (!params.toolCallId) {
         throw new HTTPException$1(400, { message: "Tool call id is required" });
       }
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
+      await validateDurableToolCallAccess({
+        mastra,
+        agent,
+        runId: params.runId,
+        toolCallId: params.toolCallId,
+        requestContext
+      });
       const result = await agent.declineToolCallGenerate({
         ...params,
         requestContext,
@@ -18407,10 +18569,17 @@ var STREAM_NETWORK_ROUTE = createRoute$1({
         agentId,
         versionOptions: extractVersionOptions(requestContext)
       });
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       validateBody$1({ messages });
+      let authorizedMemoryOption = params.memory;
+      if (params.memory) {
+        const effectiveResourceId = getEffectiveResourceId(requestContext, params.memory.resource);
+        requireEffectiveResourceId(effectiveResourceId);
+        authorizedMemoryOption = { ...params.memory, resource: effectiveResourceId };
+      }
       const streamResult = await agent.network(messages, {
-        ...params
+        ...params,
+        memory: authorizedMemoryOption
       });
       return streamResult;
     } catch (error) {
@@ -18440,7 +18609,7 @@ var APPROVE_NETWORK_TOOL_CALL_ROUTE = createRoute$1({
       if (!params.runId) {
         throw new HTTPException$1(400, { message: "Run id is required" });
       }
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const streamResult = await agent.approveNetworkToolCall({
         ...params
       });
@@ -18472,7 +18641,7 @@ var DECLINE_NETWORK_TOOL_CALL_ROUTE = createRoute$1({
       if (!params.runId) {
         throw new HTTPException$1(400, { message: "Run id is required" });
       }
-      sanitizeBody(params, ["tools"]);
+      sanitizeBody(params, ["tools", "actor"]);
       const streamResult = await agent.declineNetworkToolCall({
         ...params
       });
@@ -19995,6 +20164,10 @@ var observabilityRuntimeStrategySchema = z.enum([
   "insert-only",
   "event-sourced"
 ]);
+var observabilityStorageCapabilitiesSchema = z.object({
+  metrics: z.boolean(),
+  logs: z.boolean()
+});
 var editorSourceSchema = z.enum(["code", "db"]);
 var editorSourceCapabilitiesSchema = z.object({
   source: editorSourceSchema,
@@ -20021,6 +20194,7 @@ var systemPackagesResponseSchema = z.object({
   observabilityEnabled: z.boolean(),
   storageType: z.string().optional(),
   observabilityStorageType: z.string().optional(),
+  observabilityStorageCapabilities: observabilityStorageCapabilitiesSchema.optional(),
   observabilityRuntimeStrategy: observabilityRuntimeStrategySchema.optional()
 });
 var jsonSchemaRecordSchema = z.record(z.string(), z.unknown());
@@ -20139,7 +20313,7 @@ var GET_API_SCHEMA_ROUTE = createRoute$1({
   tags: ["System"],
   requiresAuth: true,
   handler: async () => {
-    const { buildApiSchemaManifest } = await Promise.resolve().then(function () { return apiSchemaManifestAJIZCNSL; });
+    const { buildApiSchemaManifest } = await Promise.resolve().then(function () { return apiSchemaManifestRV6AS2KM; });
     return buildApiSchemaManifest();
   }
 });
@@ -20168,6 +20342,13 @@ var GET_SYSTEM_PACKAGES_ROUTE = createRoute$1({
       const storageType = storage?.name;
       const observabilityStorage = storage?.stores?.observability;
       const observabilityStorageType = observabilityStorage?.constructor.name;
+      const observabilityStorageFeatures = observabilityStorage?.getFeatures?.();
+      const observabilityStorageCapabilities = observabilityStorageFeatures?.some(
+        (feature) => feature === "metrics" || feature === "logs"
+      ) ? {
+        metrics: observabilityStorageFeatures.includes("metrics"),
+        logs: observabilityStorageFeatures.includes("logs")
+      } : void 0;
       const observabilityRuntimeStrategy = observabilityStorage?.runtimeTracingStrategy;
       const observabilityEnabled = !!mastra.observability.getDefaultInstance();
       const editor = mastra.getEditor();
@@ -20182,6 +20363,7 @@ var GET_SYSTEM_PACKAGES_ROUTE = createRoute$1({
         observabilityEnabled,
         storageType,
         observabilityStorageType,
+        ...observabilityStorageCapabilities ? { observabilityStorageCapabilities } : {},
         observabilityRuntimeStrategy
       };
     } catch (error) {
@@ -23097,27 +23279,27 @@ var serializedProcessorDetailSchema = z.object({
   isWorkflow: z.boolean()
 });
 var listProcessorsResponseSchema = z.record(z.string(), serializedProcessorSchema);
-var messageContentSchema$1 = z.object({
+var messageContentSchema = z.object({
   format: z.literal(2).optional(),
-  parts: z.array(z.any()).optional(),
+  parts: z.array(z.unknown()).optional(),
   content: z.string().optional()
 }).passthrough();
 var processorMessageSchema = z.object({
   id: z.string(),
   role: z.enum(["user", "assistant", "system", "tool", "signal"]),
   createdAt: z.coerce.date().optional(),
-  content: z.union([messageContentSchema$1, z.string()])
+  content: z.union([messageContentSchema, z.string()])
 }).passthrough();
 var executeProcessorBodySchema = z.object({
   phase: z.enum(["input", "inputStep", "outputStream", "outputResult", "outputStep"]),
   messages: z.array(processorMessageSchema),
   agentId: z.string().optional(),
-  requestContext: z.record(z.string(), z.any()).optional()
+  requestContext: z.record(z.string(), z.unknown()).optional()
 });
 var tripwireSchema = z.object({
   triggered: z.boolean(),
   reason: z.string().optional(),
-  metadata: z.any().optional()
+  metadata: z.unknown().optional()
 });
 var executeProcessorResponseSchema = z.object({
   success: z.boolean(),
@@ -24986,7 +25168,7 @@ var expectedStepBase = {
   name: z.string().describe("Step name to match"),
   durationMs: z.number().optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
-  children: z.any().optional().describe("Nested trajectory expectation (untyped at this depth)")
+  children: z.unknown().optional().describe("Nested trajectory expectation (untyped at this depth)")
 };
 var expectedToolCallStepSchema = z.object({
   ...expectedStepBase,
@@ -25492,6 +25674,11 @@ function assertDatasetsAvailable() {
     throw new HTTPException$1(501, { message: "Datasets require @mastra/core >= 1.4.0" });
   }
 }
+function toItemRequestContext(requestContext) {
+  if (!(requestContext instanceof RequestContext)) return requestContext;
+  const entries = Object.entries(requestContext.toJSON()).filter(([key]) => !isReservedRequestContextKey(key));
+  return entries.length > 0 ? Object.fromEntries(entries) : void 0;
+}
 function isSchemaValidationError(error) {
   return error instanceof Error && error.name === "SchemaValidationError";
 }
@@ -25505,6 +25692,7 @@ function getHttpStatusForMastraError(errorId) {
       return 404;
     case "EXPERIMENT_NO_ITEMS":
     case "DATASET_ITEM_EXTERNAL_ID_INVALID":
+    case "DATASET_ITEM_PAYLOAD_NOT_SERIALIZABLE":
       return 400;
     case "DATASET_ITEM_IDENTITY_CONFLICT":
       return 409;
@@ -25754,7 +25942,7 @@ var ADD_ITEM_ROUTE = createRoute$1({
         externalId: externalId ?? void 0,
         input,
         groundTruth,
-        requestContext,
+        requestContext: toItemRequestContext(requestContext),
         metadata,
         source,
         expectedTrajectory,
@@ -25834,7 +26022,7 @@ var UPDATE_ITEM_ROUTE = createRoute$1({
         itemId,
         input,
         groundTruth,
-        requestContext,
+        requestContext: toItemRequestContext(requestContext),
         metadata,
         expectedTrajectory,
         toolMocks
@@ -27433,7 +27621,7 @@ var listBackgroundTaskResponseSchema = z$1.object({
   tasks: z$1.array(backgroundTaskResponseSchema),
   total: z$1.number()
 });
-var backgroundTaskStreamResponseSchema = z$1.any();
+var backgroundTaskStreamResponseSchema = z$1.unknown();
 
 // src/server/handlers/background-tasks.ts
 var BACKGROUND_TASK_STREAM_ROUTE = createRoute$1({
@@ -28126,7 +28314,7 @@ var indexBodyBaseSchema = z.object({
 });
 var upsertVectorsBodySchema = indexBodyBaseSchema.extend({
   vectors: z.array(z.array(z.number())),
-  metadata: z.array(z.record(z.string(), z.any())).optional(),
+  metadata: z.array(z.record(z.string(), z.unknown())).optional(),
   ids: z.array(z.string()).optional()
 });
 var createIndexBodySchema = indexBodyBaseSchema.extend({
@@ -28136,7 +28324,7 @@ var createIndexBodySchema = indexBodyBaseSchema.extend({
 var queryVectorsBodySchema = indexBodyBaseSchema.extend({
   queryVector: z.array(z.number()),
   topK: z.number().optional(),
-  filter: z.record(z.string(), z.any()).optional(),
+  filter: z.record(z.string(), z.unknown()).optional(),
   includeVector: z.boolean().optional()
 });
 var upsertVectorsResponseSchema = z.object({
@@ -28403,7 +28591,14 @@ var QUERY_VECTORS_ROUTE = createRoute$1({
         });
       }
       const vector = getVector(mastra, vectorName);
-      const results = await vector.query({ indexName, queryVector, topK, filter, includeVector });
+      const results = await vector.query({
+        indexName,
+        queryVector,
+        topK,
+        // Body schema is intentionally permissive; the store validates the filter shape.
+        filter,
+        includeVector
+      });
       return results;
     } catch (error) {
       return handleError$2(error, "Error querying vectors");
@@ -28781,14 +28976,14 @@ var generateSpeechBodySchema = z.object({
   speakerId: z.string().optional()
 });
 var transcribeSpeechBodySchema = z.object({
-  audio: z.any(),
-  options: z.record(z.string(), z.any()).optional()
+  audio: z.unknown(),
+  options: z.record(z.string(), z.unknown()).optional()
 });
 var transcribeSpeechResponseSchema = z.object({
   text: z.string()
 });
-var getListenerResponseSchema = z.any();
-var speakResponseSchema = z.any();
+var getListenerResponseSchema = z.unknown();
+var speakResponseSchema = z.unknown();
 var agentIdPathParams = z.object({
   agentId: z.string().describe("Agent ID")
 });
@@ -33899,7 +34094,7 @@ var threadSchema = z.object({
   updatedAt: z.date(),
   metadata: z.record(z.string(), z.unknown()).optional()
 });
-var messageSchema$1 = z.any();
+var messageSchema$1 = z.unknown();
 var getMemoryStatusQuerySchema = agentIdQuerySchema.extend({
   resourceId: z.string().optional(),
   threadId: z.string().optional()
@@ -33920,7 +34115,7 @@ var listThreadsQueryInnerSchema = createPagePaginationSchema(100).extend({
       }
       return val;
     },
-    z.record(z.string(), z.any())
+    z.record(z.string(), z.unknown())
   ).optional(),
   orderBy: storageOrderBySchema
 });
@@ -33984,7 +34179,7 @@ var listThreadsNetworkQuerySchema = createPagePaginationSchema(100).extend({
       }
       return val;
     },
-    z.record(z.string(), z.any())
+    z.record(z.string(), z.unknown())
   ).optional(),
   orderBy: storageOrderBySchema
 });
@@ -34042,8 +34237,14 @@ var memoryConfigResponseSchema = z.object({
   memoryType: z.enum(["local", "gateway"]).optional(),
   config: z.object({
     lastMessages: z.union([z.number(), z.literal(false)]).optional(),
-    semanticRecall: z.union([z.boolean(), z.any()]).optional(),
-    workingMemory: z.any().optional(),
+    semanticRecall: z.union([z.boolean(), z.unknown()]).optional(),
+    workingMemory: z.object({
+      enabled: z.boolean().optional(),
+      scope: z.enum(["thread", "resource"]).optional(),
+      template: z.string().optional(),
+      schema: z.unknown().optional(),
+      version: z.enum(["stable", "vnext"]).optional()
+    }).passthrough().optional(),
     observationalMemory: observationalMemoryConfigSchema.optional()
   }).nullable()
 });
@@ -34053,7 +34254,7 @@ var listThreadsResponseSchema$1 = paginationInfoSchema$1.extend({
 var getThreadByIdResponseSchema = threadSchema;
 var listMessagesResponseSchema$1 = z.object({
   messages: z.array(messageSchema$1),
-  uiMessages: z.array(z.any()).nullable()
+  uiMessages: z.array(z.unknown()).nullable()
   // Converted messages in UI format
 });
 var getWorkingMemoryResponseSchema = z.object({
@@ -35393,8 +35594,9 @@ var SAVE_MESSAGES_ROUTE = createRoute$1({
       if (!Array.isArray(messages)) {
         throw new HTTPException$1(400, { message: "Messages should be an array" });
       }
+      const incomingMessages = messages;
       const resourceIdByThread = /* @__PURE__ */ new Map();
-      for (const message of messages) {
+      for (const message of incomingMessages) {
         if (!message.threadId || !message.resourceId) {
           continue;
         }
@@ -35407,20 +35609,20 @@ var SAVE_MESSAGES_ROUTE = createRoute$1({
           });
         }
       }
-      const invalidMessages = messages.filter((message) => !message.threadId || !message.resourceId);
+      const invalidMessages = incomingMessages.filter((message) => !message.threadId || !message.resourceId);
       if (invalidMessages.length > 0) {
         throw new HTTPException$1(400, {
           message: `All messages must have threadId and resourceId fields. Found ${invalidMessages.length} invalid message(s).`
         });
       }
       if (effectiveResourceId) {
-        const unauthorizedMessages = messages.filter((message) => message.resourceId !== effectiveResourceId);
+        const unauthorizedMessages = incomingMessages.filter((message) => message.resourceId !== effectiveResourceId);
         if (unauthorizedMessages.length > 0) {
           throw new HTTPException$1(403, {
             message: "Access denied: cannot save messages for a different resource"
           });
         }
-        const threadIds = [...new Set(messages.map((m) => m.threadId).filter(Boolean))];
+        const threadIds = [...new Set(incomingMessages.map((m) => m.threadId).filter(Boolean))];
         for (const threadId of threadIds) {
           const thread = await memory.getThreadById({ threadId });
           await enforceThreadAccess({
@@ -35433,7 +35635,7 @@ var SAVE_MESSAGES_ROUTE = createRoute$1({
           });
         }
       } else {
-        const threadIds = [...new Set(messages.map((m) => m.threadId).filter(Boolean))];
+        const threadIds = [...new Set(incomingMessages.map((m) => m.threadId).filter(Boolean))];
         for (const threadId of threadIds) {
           const thread = await memory.getThreadById({ threadId });
           await enforceThreadAccess({
@@ -35446,7 +35648,7 @@ var SAVE_MESSAGES_ROUTE = createRoute$1({
           });
         }
       }
-      const processedMessages = messages.map((message) => ({
+      const processedMessages = incomingMessages.map((message) => ({
         ...message,
         id: message.id || memory.generateId(),
         createdAt: message.createdAt ? new Date(message.createdAt) : /* @__PURE__ */ new Date()
@@ -38346,7 +38548,7 @@ var deletePushNotificationConfigParamsSchema = taskIdParamsSchema.extend({
 });
 var messageSendBodySchema = z.object({
   message: messageSchema,
-  metadata: z.record(z.string(), z.any()).optional()
+  metadata: z.record(z.string(), z.unknown()).optional()
 });
 var taskQueryBodySchema = z.object({
   id: z.string()
@@ -40027,7 +40229,7 @@ function createTaskContext({
 }
 
 // src/server/handlers/a2a.ts
-var messagePartSchema = z.discriminatedUnion("kind", [
+var messagePartSchema$1 = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("text"),
     text: z.string(),
@@ -40058,7 +40260,7 @@ var messagePartSchema = z.discriminatedUnion("kind", [
 var messageSendParamsSchema = z.object({
   message: z.object({
     role: z.enum(["user", "agent"]),
-    parts: z.array(messagePartSchema),
+    parts: z.array(messagePartSchema$1),
     kind: z.literal("message"),
     messageId: z.string(),
     contextId: z.string().optional(),
@@ -41175,7 +41377,7 @@ var listWorkflowsResponseSchema = z.record(z.string(), workflowInfoSchema);
 var workflowRunSchema = z.object({
   workflowName: z.string(),
   runId: z.string(),
-  snapshot: z.union([z.record(z.string(), z.any()), z.string()]),
+  snapshot: typedPermissive(z.union([z.record(z.string(), z.unknown()), z.string()])),
   createdAt: z.date(),
   updatedAt: z.date(),
   resourceId: z.string().optional()
@@ -41220,8 +41422,12 @@ var timeTravelBodySchema = z.object({
   resumeData: z.unknown().optional(),
   initialState: z.unknown().optional(),
   step: z.union([z.string(), z.array(z.string())]),
-  context: z.record(z.string(), z.any()).optional(),
-  nestedStepsContext: z.record(z.string(), z.record(z.string(), z.any())).optional(),
+  context: typedPermissive(
+    z.record(z.string(), z.unknown())
+  ).optional(),
+  nestedStepsContext: typedPermissive(
+    z.record(z.string(), z.record(z.string(), z.unknown()))
+  ).optional(),
   requestContext: z.record(z.string(), z.unknown()).optional(),
   tracingOptions: tracingOptionsSchema.optional(),
   perStep: z.boolean().optional()
@@ -41255,7 +41461,7 @@ var workflowExecutionResultSchema = z.object({
   error: z.unknown().optional(),
   payload: z.unknown().optional(),
   initialState: z.unknown().optional(),
-  steps: z.record(z.string(), z.any()).optional(),
+  steps: z.record(z.string(), z.unknown()).optional(),
   activeStepsPath: z.record(z.string(), z.array(z.number())).optional(),
   serializedStepGraph: z.array(serializedStepFlowEntrySchema).optional()
 });
@@ -41274,11 +41480,11 @@ var workflowRunResultSchema = z.object({
   updatedAt: z.date(),
   // Execution state
   status: workflowRunStatusSchema,
-  initialState: z.record(z.string(), z.any()).optional(),
+  initialState: z.record(z.string(), z.unknown()).optional(),
   result: z.unknown().optional(),
   error: z.unknown().optional(),
   payload: z.unknown().optional(),
-  steps: z.record(z.string(), z.any()).optional(),
+  steps: z.record(z.string(), z.unknown()).optional(),
   // Optional detailed fields
   activeStepsPath: z.record(z.string(), z.array(z.number())).optional(),
   serializedStepGraph: z.array(serializedStepFlowEntrySchema).optional()
@@ -42298,11 +42504,11 @@ var OBSERVE_STREAM_LEGACY_WORKFLOW_ROUTE = createRoute$1({
 var stepExecutionBodySchema = z.object({
   stepId: z.string(),
   executionPath: z.array(z.number().int().nonnegative()),
-  stepResults: z.record(z.string(), z.any()),
-  state: z.record(z.string(), z.any()),
-  requestContext: z.record(z.string(), z.any()),
-  input: z.any().optional(),
-  resumeData: z.any().optional(),
+  stepResults: z.record(z.string(), z.unknown()),
+  state: z.record(z.string(), z.unknown()),
+  requestContext: z.record(z.string(), z.unknown()),
+  input: z.unknown().optional(),
+  resumeData: z.unknown().optional(),
   retryCount: z.number().int().nonnegative().optional(),
   foreachIdx: z.number().int().nonnegative().optional(),
   format: z.enum(["legacy", "vnext"]).optional(),
@@ -42319,7 +42525,7 @@ async function getStepStrategy(mastra) {
   }
   return cached;
 }
-var stepExecutionResponseSchema = z.any();
+var stepExecutionResponseSchema = z.unknown();
 var EXECUTE_WORKFLOW_STEP_ROUTE = createRoute$1({
   method: "POST",
   path: "/workflows/:workflowId/runs/:runId/steps/execute",
@@ -42434,7 +42640,7 @@ __export$2(agent_builder_exports, {
 });
 var agentBuilderWorkflowsPromise;
 async function loadAgentBuilderWorkflows() {
-  agentBuilderWorkflowsPromise ??= Promise.resolve().then(function () { return dist5RUREC34; }).then((mod) => mod.agentBuilderWorkflows);
+  agentBuilderWorkflowsPromise ??= Promise.resolve().then(function () { return distU2JQJC3A; }).then((mod) => mod.agentBuilderWorkflows);
   return agentBuilderWorkflowsPromise;
 }
 async function registerAgentBuilderWorkflows(mastra) {
@@ -42970,11 +43176,11 @@ function getAgentControllerOrThrow(mastra, controllerId) {
   }
   return controller;
 }
-async function getSession(controller, resourceId, options) {
+async function getSession(controller, resourceId, options, requestContext) {
   await controller.init();
-  const { tags, scope } = options ?? {};
-  const id = scope ? `${resourceId}::${scope}` : resourceId;
-  return controller.createSession({ resourceId, id, ownerId: controller.id, tags, scope });
+  const { tags, scope, threadId } = options ?? {};
+  const id = threadId ?? (scope ? `${resourceId}::${scope}` : resourceId);
+  return controller.createSession({ resourceId, id, ownerId: controller.id, tags, scope, threadId, requestContext });
 }
 var controllerIdPathParams = z.object({ controllerId: z.string() });
 var sessionPathParams = z.object({ controllerId: z.string(), resourceId: z.string() });
@@ -42982,12 +43188,15 @@ var sessionScopeQuerySchema = z.object({ sessionScope: z.string().optional() });
 var createSessionBodySchema = z.object({
   resourceId: z.string(),
   tags: z.record(z.string(), z.string()).optional(),
+  threadId: z.string().optional(),
   sessionScope: z.string().optional()
 });
 var MAX_FILE_DATA_LENGTH = 14 * 1024 * 1024;
 var MAX_TOTAL_FILE_DATA_LENGTH = 28 * 1024 * 1024;
+var bodyRequestContextSchema = z.record(z.string(), z.unknown()).optional();
 var sendMessageBodySchema = z.object({
   message: z.string(),
+  requestContext: bodyRequestContextSchema,
   // Optional attachments (e.g. pasted images). `data` is base64-encoded.
   files: z.array(
     z.object({
@@ -42999,17 +43208,19 @@ var sendMessageBodySchema = z.object({
     message: "Total attachment size exceeds limit"
   }).optional()
 });
-var steerBodySchema = z.object({ message: z.string() });
+var steerBodySchema = z.object({ message: z.string(), requestContext: bodyRequestContextSchema });
 var toolApprovalBodySchema = z.object({
   toolCallId: z.string(),
-  approved: z.boolean()
+  approved: z.boolean(),
+  requestContext: bodyRequestContextSchema
 });
 var toolSuspensionBodySchema = z.object({
   toolCallId: z.string(),
   // Free-form resume payload. For ask_user this is a string (or string[] for
   // multi-select); for submit_plan it's `{ action, feedback? }`; for
   // request_access it's "Yes"/"No".
-  resumeData: z.any()
+  resumeData: z.unknown(),
+  requestContext: bodyRequestContextSchema
 });
 var switchModeBodySchema = z.object({ modeId: z.string() });
 var switchModelBodySchema = z.object({
@@ -43038,13 +43249,13 @@ var listThreadsQuerySchema = z.object({
     }
   }, z.record(z.string(), z.string()).optional()).optional()
 });
-var followUpBodySchema = z.object({ message: z.string() });
+var followUpBodySchema = z.object({ message: z.string(), requestContext: bodyRequestContextSchema });
 var sendNotificationBodySchema = z.object({
   source: z.string(),
   kind: z.string(),
   summary: z.string(),
   priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
-  payload: z.any().optional(),
+  payload: z.unknown().optional(),
   sourceId: z.string().optional(),
   dedupeKey: z.string().optional(),
   coalesceKey: z.string().optional(),
@@ -43114,16 +43325,23 @@ var threadResponseSchema = z.object({
   createdAt: z.string().optional(),
   updatedAt: z.string().optional()
 });
-var messageContentSchema = z.object({
+var messagePartSchema = z.object({
   type: z.string()
+}).passthrough();
+var messageContentV2Schema = z.object({
+  format: z.literal(2),
+  parts: z.array(messagePartSchema)
 }).passthrough();
 var listMessagesResponseSchema = z.object({
   messages: z.array(
     z.object({
       id: z.string(),
-      role: z.enum(["user", "assistant", "system"]),
-      content: z.array(messageContentSchema),
-      createdAt: z.string().optional()
+      role: z.enum(["user", "assistant", "system", "tool", "signal"]),
+      content: messageContentV2Schema,
+      createdAt: z.string().optional(),
+      threadId: z.string().optional(),
+      resourceId: z.string().optional(),
+      type: z.string().optional()
     })
   )
 });
@@ -43143,7 +43361,7 @@ var workspaceStatusResponseSchema = z.object({
   isReady: z.boolean()
 });
 var omRecordResponseSchema = z.object({
-  record: z.any().optional()
+  record: z.unknown().optional()
 });
 var permissionPolicyEnum = z.enum(["allow", "ask", "deny"]);
 var toolCategoryEnum = z.enum(["read", "edit", "execute", "mcp", "other"]);
@@ -43193,10 +43411,10 @@ var CREATE_AGENT_CONTROLLER_SESSION_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, tags }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, tags, threadId, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { tags, scope: sessionScope });
+      const session = await getSession(controller, resourceId, { tags, scope: sessionScope, threadId }, requestContext);
       return {
         controllerId,
         resourceId,
@@ -43227,10 +43445,10 @@ var STREAM_AGENT_CONTROLLER_SESSION_ROUTE = createRoute$1({
   tags: ["AgentController", "Streaming"],
   requiresAuth: true,
   requiresPermission: "agent-controller:read",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, abortSignal }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, abortSignal, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       let cleanedUp = false;
       let heartbeat;
       let unsubscribe;
@@ -43307,7 +43525,7 @@ var SEND_AGENT_CONTROLLER_MESSAGE_ROUTE = createRoute$1({
   handler: async ({ mastra, controllerId, resourceId, sessionScope, message, files, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       void session.sendMessage({ content: message, files, requestContext });
       return { ok: true };
     } catch (error) {
@@ -43327,10 +43545,10 @@ var ABORT_AGENT_CONTROLLER_SESSION_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       session.abort();
       return { ok: true };
     } catch (error) {
@@ -43354,7 +43572,7 @@ var AGENT_CONTROLLER_TOOL_APPROVAL_ROUTE = createRoute$1({
   handler: async ({ mastra, controllerId, resourceId, sessionScope, toolCallId, approved, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       session.respondToToolApproval({ toolCallId, decision: approved ? "approve" : "decline", requestContext });
       return { ok: true };
     } catch (error) {
@@ -43378,7 +43596,7 @@ var AGENT_CONTROLLER_TOOL_SUSPENSION_ROUTE = createRoute$1({
   handler: async ({ mastra, controllerId, resourceId, sessionScope, toolCallId, resumeData, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       await session.respondToToolSuspension({ toolCallId, resumeData, requestContext });
       return { ok: true };
     } catch (error) {
@@ -43402,7 +43620,7 @@ var STEER_AGENT_CONTROLLER_SESSION_ROUTE = createRoute$1({
   handler: async ({ mastra, controllerId, resourceId, sessionScope, message, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       void session.steer({ content: message, requestContext });
       return { ok: true };
     } catch (error) {
@@ -43423,10 +43641,10 @@ var SWITCH_AGENT_CONTROLLER_MODE_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, modeId }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, modeId, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       await session.mode.switch({ modeId });
       return { ok: true };
     } catch (error) {
@@ -43447,10 +43665,10 @@ var SWITCH_AGENT_CONTROLLER_MODEL_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, modelId, scope, modeId }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, modelId, scope, modeId, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       await session.model.switch({ modelId, scope, modeId });
       return { ok: true };
     } catch (error) {
@@ -43471,11 +43689,13 @@ var SWITCH_AGENT_CONTROLLER_THREAD_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, threadId }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, threadId, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
-      await session.thread.switch({ threadId });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
+      if (session.thread.getId() !== threadId) {
+        await session.thread.switch({ threadId });
+      }
       return { ok: true };
     } catch (error) {
       return handleError$2(error, "error switching controller thread");
@@ -43494,10 +43714,10 @@ var GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:read",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const ds = session.displayState.get();
       const om = ds.omProgress;
       const reflectionSavings = om.buffered.reflection.inputObservationTokens - om.buffered.reflection.observationTokens;
@@ -43568,10 +43788,10 @@ var LIST_AGENT_CONTROLLER_THREADS_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:read",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, limit, tags }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, limit, tags, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const threads = await session.thread.list();
       const getTags = (t) => {
         const metadata = t.metadata ?? {};
@@ -43640,11 +43860,12 @@ var SEND_AGENT_CONTROLLER_NOTIFICATION_ROUTE = createRoute$1({
     dedupeKey,
     coalesceKey,
     attributes,
-    metadata
+    metadata,
+    requestContext
   }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const result = await session.sendNotificationSignal({
         source,
         kind,
@@ -43681,10 +43902,10 @@ var CREATE_AGENT_CONTROLLER_THREAD_ROUTE = createRoute$1({
   tags: ["AgentController", "Threads"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, title }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, title, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const thread = await session.thread.create({ title });
       return {
         id: thread.id,
@@ -43710,10 +43931,10 @@ var DELETE_AGENT_CONTROLLER_THREAD_ROUTE = createRoute$1({
   tags: ["AgentController", "Threads"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, threadId }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, threadId, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       await session.thread.delete({ threadId });
       return { ok: true };
     } catch (error) {
@@ -43734,10 +43955,10 @@ var RENAME_AGENT_CONTROLLER_THREAD_ROUTE = createRoute$1({
   tags: ["AgentController", "Threads"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, threadId, title }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, threadId, title, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       if (session.thread.getId() !== threadId) {
         await session.thread.switch({ threadId });
       }
@@ -43761,10 +43982,10 @@ var CLONE_AGENT_CONTROLLER_THREAD_ROUTE = createRoute$1({
   tags: ["AgentController", "Threads"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, sourceThreadId, title }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, sourceThreadId, title, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const thread = await session.thread.clone({ sourceThreadId, title });
       return {
         id: thread.id,
@@ -43790,17 +44011,20 @@ var LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute$1({
   tags: ["AgentController", "Threads"],
   requiresAuth: true,
   requiresPermission: "agent-controller:read",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, threadId, limit }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, threadId, limit, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const messages = await session.thread.listMessages({ threadId, limit });
       return {
         messages: messages.map((m) => ({
           id: m.id,
           role: m.role,
           content: m.content,
-          createdAt: m.createdAt instanceof Date ? m.createdAt.toISOString() : void 0
+          createdAt: m.createdAt instanceof Date ? m.createdAt.toISOString() : void 0,
+          threadId: m.threadId,
+          resourceId: m.resourceId,
+          type: m.type
         }))
       };
     } catch (error) {
@@ -43824,7 +44048,7 @@ var FOLLOW_UP_AGENT_CONTROLLER_SESSION_ROUTE = createRoute$1({
   handler: async ({ mastra, controllerId, resourceId, sessionScope, message, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       void session.followUp({ content: message, requestContext });
       return { ok: true };
     } catch (error) {
@@ -43898,10 +44122,10 @@ var GET_AGENT_CONTROLLER_OM_RECORD_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:read",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const record = await controller.getObservationalMemoryRecord(session);
       return { record: record ?? void 0 };
     } catch (error) {
@@ -43922,10 +44146,10 @@ var SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, newResourceId }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, newResourceId, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       await controller.setResourceId(session, { resourceId: newResourceId });
       return { ok: true };
     } catch (error) {
@@ -43945,10 +44169,10 @@ var GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:read",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const resourceIds = await controller.getKnownResourceIds(session);
       return { resourceIds };
     } catch (error) {
@@ -43993,10 +44217,10 @@ var GET_AGENT_CONTROLLER_GOAL_ROUTE = createRoute$1({
   tags: ["AgentController", "Goals"],
   requiresAuth: true,
   requiresPermission: "agent-controller:read",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const threadId = session.thread.getId();
       if (!threadId) return { goal: void 0 };
       const agent = getAgentForSession(controller, session);
@@ -44020,10 +44244,19 @@ var SET_AGENT_CONTROLLER_GOAL_ROUTE = createRoute$1({
   tags: ["AgentController", "Goals"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, objective, judgeModelId, maxRuns }) => {
+  handler: async ({
+    mastra,
+    controllerId,
+    resourceId,
+    sessionScope,
+    objective,
+    judgeModelId,
+    maxRuns,
+    requestContext
+  }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const threadId = session.thread.getId();
       if (!threadId) throw new HTTPException$1(400, { message: "session has no active thread" });
       const agent = getAgentForSession(controller, session);
@@ -44052,10 +44285,19 @@ var UPDATE_AGENT_CONTROLLER_GOAL_ROUTE = createRoute$1({
   tags: ["AgentController", "Goals"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, judgeModelId, maxRuns, status }) => {
+  handler: async ({
+    mastra,
+    controllerId,
+    resourceId,
+    sessionScope,
+    judgeModelId,
+    maxRuns,
+    status,
+    requestContext
+  }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const threadId = session.thread.getId();
       if (!threadId) throw new HTTPException$1(400, { message: "session has no active thread" });
       const agent = getAgentForSession(controller, session);
@@ -44083,10 +44325,10 @@ var CLEAR_AGENT_CONTROLLER_GOAL_ROUTE = createRoute$1({
   tags: ["AgentController", "Goals"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const threadId = session.thread.getId();
       if (!threadId) throw new HTTPException$1(400, { message: "session has no active thread" });
       const agent = getAgentForSession(controller, session);
@@ -44109,10 +44351,10 @@ var GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE = createRoute$1({
   tags: ["AgentController", "Permissions"],
   requiresAuth: true,
   requiresPermission: "agent-controller:read",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       const rules = session.permissions.getRules();
       return {
         categories: rules.categories,
@@ -44136,10 +44378,10 @@ var SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE = createRoute$1({
   tags: ["AgentController", "Permissions"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, category, policy }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, category, policy, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       await session.permissions.setForCategory({ category, policy });
       return { ok: true };
     } catch (error) {
@@ -44160,10 +44402,10 @@ var SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE = createRoute$1({
   tags: ["AgentController", "Permissions"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, toolName, policy }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, toolName, policy, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       await session.permissions.setForTool({ toolName, policy });
       return { ok: true };
     } catch (error) {
@@ -44185,10 +44427,10 @@ var SET_AGENT_CONTROLLER_SESSION_STATE_ROUTE = createRoute$1({
   tags: ["AgentController"],
   requiresAuth: true,
   requiresPermission: "agent-controller:execute",
-  handler: async ({ mastra, controllerId, resourceId, sessionScope, state }) => {
+  handler: async ({ mastra, controllerId, resourceId, sessionScope, state, requestContext }) => {
     try {
       const controller = getAgentControllerOrThrow(mastra, controllerId);
-      const session = await getSession(controller, resourceId, { scope: sessionScope });
+      const session = await getSession(controller, resourceId, { scope: sessionScope }, requestContext);
       await session.state.set(state);
       return { ok: true };
     } catch (error) {
@@ -45668,14 +45910,14 @@ Ensure @mastra/core is updated to a version that includes EE support.`
       }
     }
     app.notFound(() => new Response(null, { status: 404, headers: { [NOT_FOUND_HEADER]: "true" } }));
-    this.customRouteHandler = async (request, env) => app.fetch(request, env);
+    this.customRouteHandler = async (request, env, executionCtx) => app.fetch(request, env, executionCtx);
     return true;
   }
   /**
    * Forwards a request to the internal custom route handler.
    * Returns the Response if a custom route matched, or null to fall through.
    */
-  async handleCustomRouteRequest(url, method, headers, body, requestContext, signal) {
+  async handleCustomRouteRequest(url, method, headers, body, requestContext, signal, executionCtx) {
     if (!this.customRouteHandler) return null;
     const fetchHeaders = new Headers();
     for (const [key, value] of Object.entries(headers)) {
@@ -45702,7 +45944,7 @@ Ensure @mastra/core is updated to a version that includes EE support.`
       }
     }
     const request = new globalThis.Request(url, init);
-    const response = await this.customRouteHandler(request, { requestContext });
+    const response = await this.customRouteHandler(request, { requestContext }, executionCtx);
     if (response.headers.get("x-mastra-custom-route-not-found") === "true") return null;
     return response;
   }
@@ -49917,13 +50159,20 @@ var MastraServer = class extends MastraServer$1 {
         c.req.raw.headers.forEach((v, k) => {
           reqHeaders[k] = v;
         });
+        let executionCtx;
+        try {
+          executionCtx = c.executionCtx;
+        } catch {
+          executionCtx = void 0;
+        }
         const response = await this.handleCustomRouteRequest(
           c.req.url,
           c.req.method,
           reqHeaders,
           c.req.raw.body,
           c.get("requestContext"),
-          c.req.raw.signal
+          c.req.raw.signal,
+          executionCtx
         );
         if (!response) {
           return c.json({ error: "Not Found" }, 404);
@@ -49979,7 +50228,7 @@ var MastraServer = class extends MastraServer$1 {
   }
 };
 
-// ../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/hono-openapi/1.3.1/a0af3e938145e0fe63ab6ad04133542aa3d9f05b7230ed4fc230411dabce6d87/node_modules/hono-openapi/dist/index.js
+// ../../../../../setup-pnpm/node_modules/.bin/store/v11/links/@/hono-openapi/1.3.1/ed7874fdcec8b17da300846f7ef77f0f4a26ac7405bda06fbf30b636f843708d/node_modules/hono-openapi/dist/index.js
 var uniqueSymbol = /* @__PURE__ */ Symbol("openapi");
 function describeRoute(spec) {
   const middleware2 = async (_c, next) => {
@@ -49994,6 +50243,59 @@ function describeRoute(spec) {
       spec
     }
   });
+}
+var DEFAULT_AGENT_LEARNING_ENDPOINT = "https://output.signals.mastra.ai";
+var AGENT_LEARNING_TIMEOUT_MS = 8e3;
+var LOOPBACK_HOSTS = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "[::1]"]);
+async function agentLearningProxyHandler(c) {
+  const requestUrl = new URL(c.req.url);
+  if (!LOOPBACK_HOSTS.has(requestUrl.hostname)) {
+    return c.json({ error: "Agent Learning development proxy is only available on loopback hosts" }, 403);
+  }
+  const origin = c.req.header("Origin");
+  if (origin && origin !== requestUrl.origin) {
+    return c.json({ error: "Cross-origin Agent Learning requests are not allowed" }, 403);
+  }
+  const accessToken = process2.env.MASTRA_PLATFORM_ACCESS_TOKEN;
+  const projectId = process2.env.MASTRA_PROJECT_ID;
+  if (!accessToken || !projectId) {
+    return c.json(
+      {
+        error: "MASTRA_PLATFORM_ACCESS_TOKEN and MASTRA_PROJECT_ID are required for Agent Learning"
+      },
+      503
+    );
+  }
+  const endpoint = process2.env.MASTRA_PLATFORM_AGENT_LEARNING_ENDPOINT || DEFAULT_AGENT_LEARNING_ENDPOINT;
+  let upstreamUrl;
+  try {
+    upstreamUrl = new URL(`${requestUrl.pathname}${requestUrl.search}`, `${endpoint.replace(/\/+$/, "")}/`);
+  } catch {
+    return c.json({ error: "MASTRA_PLATFORM_AGENT_LEARNING_ENDPOINT must be a valid URL" }, 503);
+  }
+  try {
+    const upstream = await fetch(upstreamUrl, {
+      method: "GET",
+      headers: {
+        Accept: c.req.header("Accept") || "application/json",
+        Authorization: `Bearer ${accessToken}`,
+        "X-Mastra-Project-Id": projectId
+      },
+      signal: AbortSignal.timeout(AGENT_LEARNING_TIMEOUT_MS)
+    });
+    const headers = new Headers();
+    const contentType = upstream.headers.get("content-type");
+    const cacheControl = upstream.headers.get("cache-control");
+    if (contentType) headers.set("content-type", contentType);
+    if (cacheControl) headers.set("cache-control", cacheControl);
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers
+    });
+  } catch {
+    return c.json({ error: "Agent Learning upstream unavailable" }, 502);
+  }
 }
 
 // src/server/handlers/client.ts
@@ -50784,6 +51086,9 @@ async function createHonoServer(mastra, options = {
     }),
     healthHandler
   );
+  if (options?.isDev && options.studio) {
+    app.get("/api/learning/*", agentLearningProxyHandler);
+  }
   if (options?.isDev || server?.build?.swaggerUI) {
     app.get(
       apiPrefix,
@@ -51110,7 +51415,7 @@ function buildApiSchemaManifest(routes = SERVER_ROUTES) {
   };
 }
 
-var apiSchemaManifestAJIZCNSL = /*#__PURE__*/Object.freeze({
+var apiSchemaManifestRV6AS2KM = /*#__PURE__*/Object.freeze({
   __proto__: null,
   buildApiSchemaManifest: buildApiSchemaManifest
 });
@@ -53520,7 +53825,7 @@ var I = class d2 {
   }
 };
 
-// ../memory/dist/chunk-6ACCFKAN.js
+// ../memory/dist/chunk-XOCZP6LJ.js
 var import_image_size = __toESM(require_dist(), 1);
 var MINUTE = 6e4;
 var HOUR = 60 * MINUTE;
@@ -58232,12 +58537,14 @@ function hasTransientMessage(value) {
   if (typeof value.code === "string" && value.code.toUpperCase().startsWith("UND_ERR_")) return true;
   return false;
 }
+function isRetryableHttpStatus(status) {
+  if (status === 408 || status === 425 || status === 429) return true;
+  return status >= 500 && status <= 599;
+}
 function hasRetryableHttpStatus(value) {
   if (!isRecord2(value)) return false;
-  const status = typeof value.statusCode === "number" ? value.statusCode : void 0;
-  if (status === void 0) return false;
-  if (status === 408 || status === 425 || status === 429) return true;
-  if (status >= 500 && status <= 599) return true;
+  if (typeof value.statusCode === "number" && isRetryableHttpStatus(value.statusCode)) return true;
+  if (typeof value.code === "number" && isRetryableHttpStatus(value.code)) return true;
   return false;
 }
 function hasIsRetryableFlag(value) {
@@ -63006,7 +63313,7 @@ function withUserAgentSuffix$1(headers, ...userAgentSuffixParts) {
   );
   return Object.fromEntries(normalizedHeaders.entries());
 }
-var VERSION2$1 = "3.0.28";
+var VERSION2$1 = "3.0.30";
 var getOriginalFetch$1 = () => globalThis.fetch;
 var getFromApi$1 = async ({
   url,
@@ -63155,7 +63462,7 @@ function lazyValidator$1(createValidator) {
   };
 }
 function asValidator2(value) {
-  return isValidator2(value) ? value : typeof value === "function" ? value() : standardSchemaValidator$1(value);
+  return isValidator2(value) ? value : "~standard" in value ? standardSchemaValidator$1(value) : value();
 }
 function standardSchemaValidator$1(standardSchema2) {
   return validator2(async (value) => {
@@ -64780,18 +65087,27 @@ Run 'npx vercel link' to link your project, then 'vc env pull' to fetch the toke
 var name24 = "GatewayForbiddenError";
 var marker34 = `vercel.ai.gateway.error.${name24}`;
 var symbol34 = Symbol.for(marker34);
+var forbiddenParamSchema$1 = lazyValidator$1(
+  () => zodSchema2(
+    z.object({
+      ruleId: z.string()
+    })
+  )
+);
 var _a34;
 var _b32$1;
 var GatewayForbiddenError$1 = class GatewayForbiddenError extends (_b32$1 = GatewayError$1, _a34 = symbol34, _b32$1) {
   constructor({
     message = "Forbidden",
     statusCode = 403,
-    cause
+    cause,
+    ruleId
   } = {}) {
     super({ message, statusCode, cause });
     this[_a34] = true;
     this.name = name24;
     this.type = "forbidden";
+    this.ruleId = ruleId;
   }
   static isInstance(error) {
     return GatewayError$1.hasMarker(error) && symbol34 in error;
@@ -64959,8 +65275,18 @@ async function createGatewayErrorFromResponse$1({
     }
     case "internal_server_error":
       return new GatewayInternalServerError$1({ message, statusCode, cause });
-    case "forbidden":
-      return new GatewayForbiddenError$1({ message, statusCode, cause });
+    case "forbidden": {
+      const ruleResult = await safeValidateTypes2({
+        value: validatedResponse.error.param,
+        schema: forbiddenParamSchema$1
+      });
+      return new GatewayForbiddenError$1({
+        message,
+        statusCode,
+        cause,
+        ruleId: ruleResult.success ? ruleResult.value.ruleId : void 0
+      });
+    }
     default:
       return new GatewayInternalServerError$1({ message, statusCode, cause });
   }
@@ -65862,7 +66188,7 @@ async function getVercelRequestId$1() {
   var _a1032;
   return (_a1032 = getContext$1().headers) == null ? void 0 : _a1032["x-vercel-id"];
 }
-var VERSION3 = "2.0.109";
+var VERSION3 = "2.0.115";
 var AI_GATEWAY_PROTOCOL_VERSION$1 = "0.0.1";
 function createGatewayProvider$1(options = {}) {
   var _a1032, _b104;
@@ -66849,7 +67175,7 @@ function getGlobalProvider() {
   var _a163;
   return (_a163 = globalThis.AI_SDK_DEFAULT_PROVIDER) != null ? _a163 : gateway;
 }
-var VERSION32 = "5.0.210";
+var VERSION32 = "5.0.216";
 var dataContentSchema2 = z.union([
   z.string(),
   z.instanceof(Uint8Array),
@@ -68606,7 +68932,7 @@ function withUserAgentSuffix2(headers, ...userAgentSuffixParts) {
   );
   return Object.fromEntries(normalizedHeaders.entries());
 }
-var VERSION4 = "4.0.38";
+var VERSION4 = "4.0.40";
 var getOriginalFetch3 = () => globalThis.fetch;
 var getFromApi2 = async ({
   url,
@@ -69892,11 +70218,18 @@ function asSchema3(schema) {
 }
 function standardSchema(standardSchema2) {
   return jsonSchema3(
-    () => addAdditionalPropertiesToJsonSchema2(
-      standardSchema2["~standard"].jsonSchema.input({
-        target: "draft-07"
-      })
-    ),
+    () => {
+      if (!hasStandardJsonSchema(standardSchema2)) {
+        throw new Error(
+          `Standard schema vendor '${standardSchema2["~standard"].vendor}' does not support JSON Schema conversion.`
+        );
+      }
+      return addAdditionalPropertiesToJsonSchema2(
+        standardSchema2["~standard"].jsonSchema.input({
+          target: "draft-07"
+        })
+      );
+    },
     {
       validate: async (value) => {
         const result = await standardSchema2["~standard"].validate(value);
@@ -69910,6 +70243,9 @@ function standardSchema(standardSchema2) {
       }
     }
   );
+}
+function hasStandardJsonSchema(schema) {
+  return schema["~standard"].jsonSchema != null;
 }
 function zod3Schema2(zodSchema22, options) {
   var _a223;
@@ -70584,7 +70920,7 @@ var GatewayFailedDependencyError = class extends (_b74 = GatewayError2, _a76 = s
 var name76 = "GatewayForbiddenError";
 var marker86 = `vercel.ai.gateway.error.${name76}`;
 var symbol86 = Symbol.for(marker86);
-var forbiddenParamSchema = lazySchema2(
+var forbiddenParamSchema2 = lazySchema2(
   () => zodSchema3(
     z.object({
       ruleId: z.string()
@@ -70716,7 +71052,7 @@ async function createGatewayErrorFromResponse2({
     case "forbidden": {
       const ruleResult = await safeValidateTypes3({
         value: validatedResponse.error.param,
-        schema: forbiddenParamSchema
+        schema: forbiddenParamSchema2
       });
       return new GatewayForbiddenError2({
         message,
@@ -72367,7 +72703,7 @@ async function getVercelRequestId2() {
   var _a117;
   return (_a117 = getContext2().headers) == null ? void 0 : _a117["x-vercel-id"];
 }
-var VERSION5 = "3.0.148";
+var VERSION5 = "3.0.153";
 var AI_GATEWAY_PROTOCOL_VERSION2 = "0.0.1";
 function createGatewayProvider2(options = {}) {
   var _a117, _b113;
@@ -73473,7 +73809,7 @@ function getTotalTimeoutMs(timeout) {
   }
   return timeout.totalMs;
 }
-var VERSION23 = "6.0.224";
+var VERSION23 = "6.0.230";
 var dataContentSchema3 = z.union([
   z.string(),
   z.instanceof(Uint8Array),
@@ -78827,7 +79163,7 @@ ${workingMemory}`;
     }
     if (omConfig.observation?.bufferTokens !== false && !coreFeatures.has("asyncBuffering")) {
       throw new Error(
-        "Observational memory async buffering is enabled by default but the installed version of @mastra/core does not support it. Either upgrade @mastra/core, @mastra/memory, and your storage adapter (@mastra/libsql, @mastra/pg, or @mastra/mongodb) to the latest version, or explicitly disable async buffering by setting `observation: { bufferTokens: false }` in your observationalMemory config."
+        "Observational memory async buffering is enabled by default but the installed version of @mastra/core does not support it. Either upgrade @mastra/core, @mastra/memory, and your storage adapter (@mastra/libsql, @mastra/pg, @mastra/mongodb, or @mastra/convex) to the latest version, or explicitly disable async buffering by setting `observation: { bufferTokens: false }` in your observationalMemory config."
       );
     }
     if (!coreFeatures.has("request-response-id-rotation")) {
@@ -78835,7 +79171,7 @@ ${workingMemory}`;
         "Observational memory requires @mastra/core support for request-response-id-rotation. Please bump @mastra/core to a newer version."
       );
     }
-    const { ObservationalMemory: OMClass } = await Promise.resolve().then(function () { return observationalMemoryOJN26RQ4QC5U3UMA; });
+    const { ObservationalMemory: OMClass } = await Promise.resolve().then(function () { return observationalMemoryHQ4AP566LZOZ5DDX; });
     const onIndexObservations = this.hasRetrievalSearch(omConfig.retrieval) ? async (observation) => {
       await this.indexObservation(observation);
     } : void 0;
@@ -79883,7 +80219,7 @@ Notes:
     if (!effectiveConfig) return null;
     const engine = await this.omEngine;
     if (!engine) return null;
-    const { ObservationalMemoryProcessor: ObservationalMemoryProcessor2 } = await Promise.resolve().then(function () { return observationalMemoryOJN26RQ4QC5U3UMA; });
+    const { ObservationalMemoryProcessor: ObservationalMemoryProcessor2 } = await Promise.resolve().then(function () { return observationalMemoryHQ4AP566LZOZ5DDX; });
     return new ObservationalMemoryProcessor2(engine, this, {
       temporalMarkers: effectiveConfig.temporalMarkers
     });
@@ -94327,7 +94663,7 @@ function withUserAgentSuffix(headers, ...userAgentSuffixParts) {
   );
   return Object.fromEntries(normalizedHeaders.entries());
 }
-var VERSION = "3.0.28";
+var VERSION = "3.0.30";
 var getOriginalFetch = () => globalThis.fetch;
 var getFromApi = async ({
   url,
@@ -94476,7 +94812,7 @@ function lazyValidator(createValidator) {
   };
 }
 function asValidator(value) {
-  return isValidator(value) ? value : typeof value === "function" ? value() : standardSchemaValidator(value);
+  return isValidator(value) ? value : "~standard" in value ? standardSchemaValidator(value) : value();
 }
 function standardSchemaValidator(standardSchema) {
   return validator(async (value) => {
@@ -96101,18 +96437,27 @@ Run 'npx vercel link' to link your project, then 'vc env pull' to fetch the toke
 var name22 = "GatewayForbiddenError";
 var marker32 = `vercel.ai.gateway.error.${name22}`;
 var symbol32 = Symbol.for(marker32);
+var forbiddenParamSchema = lazyValidator(
+  () => zodSchema(
+    z.object({
+      ruleId: z.string()
+    })
+  )
+);
 var _a32;
 var _b32;
 var GatewayForbiddenError = class extends (_b32 = GatewayError, _a32 = symbol32, _b32) {
   constructor({
     message = "Forbidden",
     statusCode = 403,
-    cause
+    cause,
+    ruleId
   } = {}) {
     super({ message, statusCode, cause });
     this[_a32] = true;
     this.name = name22;
     this.type = "forbidden";
+    this.ruleId = ruleId;
   }
   static isInstance(error) {
     return GatewayError.hasMarker(error) && symbol32 in error;
@@ -96280,8 +96625,18 @@ async function createGatewayErrorFromResponse({
     }
     case "internal_server_error":
       return new GatewayInternalServerError({ message, statusCode, cause });
-    case "forbidden":
-      return new GatewayForbiddenError({ message, statusCode, cause });
+    case "forbidden": {
+      const ruleResult = await safeValidateTypes({
+        value: validatedResponse.error.param,
+        schema: forbiddenParamSchema
+      });
+      return new GatewayForbiddenError({
+        message,
+        statusCode,
+        cause,
+        ruleId: ruleResult.success ? ruleResult.value.ruleId : void 0
+      });
+    }
     default:
       return new GatewayInternalServerError({ message, statusCode, cause });
   }
@@ -97183,7 +97538,7 @@ async function getVercelRequestId() {
   var _a103;
   return (_a103 = getContext().headers) == null ? void 0 : _a103["x-vercel-id"];
 }
-var VERSION2 = "2.0.109";
+var VERSION2 = "2.0.115";
 var AI_GATEWAY_PROTOCOL_VERSION = "0.0.1";
 function createGatewayProvider(options = {}) {
   var _a103, _b102;
@@ -100020,7 +100375,7 @@ var agentBuilderWorkflows = {
   "workflow-builder": workflowBuilderWorkflow
 };
 
-var dist5RUREC34 = /*#__PURE__*/Object.freeze({
+var distU2JQJC3A = /*#__PURE__*/Object.freeze({
   __proto__: null,
   AgentBuilder: AgentBuilder,
   AgentBuilderDefaults: AgentBuilderDefaults,
@@ -109823,7 +110178,7 @@ var constantsRMCTOZE33LAM6TBM = /*#__PURE__*/Object.freeze({
   OBSERVATION_RETRIEVAL_INSTRUCTIONS: OBSERVATION_RETRIEVAL_INSTRUCTIONS
 });
 
-var observationalMemoryOJN26RQ4QC5U3UMA = /*#__PURE__*/Object.freeze({
+var observationalMemoryHQ4AP566LZOZ5DDX = /*#__PURE__*/Object.freeze({
   __proto__: null,
   Extractor: Extractor,
   ModelByInputTokens: ModelByInputTokens,

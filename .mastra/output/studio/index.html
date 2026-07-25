@@ -31,7 +31,7 @@
         const parsedStorage = storageValue ? JSON.parse(storageValue) : null;
         const persistedTheme = parsedStorage?.state?.theme;
 
-        const selectedTheme = persistedTheme === 'light' || persistedTheme === 'system' ? persistedTheme : 'dark';
+        const selectedTheme = persistedTheme === 'light' || persistedTheme === 'dark' ? persistedTheme : 'system';
 
         const resolvedTheme =
           selectedTheme === 'system'
@@ -89,9 +89,9 @@
         connectSSE();
       })();
     </script>
-    <script type="module" crossorigin src="./assets/index-B9ZrQ3WU.js"></script>
+    <script type="module" crossorigin src="./assets/index-XrPXv9Yo.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/preload-helper-PPVm8Dsz.js">
-    <link rel="stylesheet" crossorigin href="./assets/style-BOO55eNy.css">
+    <link rel="stylesheet" crossorigin href="./assets/style-DMLmyAwy.css">
   </head>
 
   <body class="overflow-hidden">

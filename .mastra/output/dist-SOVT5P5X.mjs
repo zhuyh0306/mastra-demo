@@ -2439,7 +2439,7 @@ var I = class d2 {
   }
 };
 
-// ../memory/dist/chunk-6ACCFKAN.js
+// ../memory/dist/chunk-XOCZP6LJ.js
 var import_image_size = __toESM(require_dist());
 var MINUTE = 6e4;
 var HOUR = 60 * MINUTE;
@@ -7053,12 +7053,14 @@ function hasTransientMessage(value) {
   if (typeof value.code === "string" && value.code.toUpperCase().startsWith("UND_ERR_")) return true;
   return false;
 }
+function isRetryableHttpStatus(status) {
+  if (status === 408 || status === 425 || status === 429) return true;
+  return status >= 500 && status <= 599;
+}
 function hasRetryableHttpStatus(value) {
   if (!isRecord2(value)) return false;
-  const status = typeof value.statusCode === "number" ? value.statusCode : void 0;
-  if (status === void 0) return false;
-  if (status === 408 || status === 425 || status === 429) return true;
-  if (status >= 500 && status <= 599) return true;
+  if (typeof value.statusCode === "number" && isRetryableHttpStatus(value.statusCode)) return true;
+  if (typeof value.code === "number" && isRetryableHttpStatus(value.code)) return true;
   return false;
 }
 function hasIsRetryableFlag(value) {
@@ -11827,7 +11829,7 @@ function withUserAgentSuffix$1(headers, ...userAgentSuffixParts) {
   );
   return Object.fromEntries(normalizedHeaders.entries());
 }
-var VERSION2$1 = "3.0.28";
+var VERSION2$1 = "3.0.30";
 var getOriginalFetch$1 = () => globalThis.fetch;
 var getFromApi$1 = async ({
   url,
@@ -11976,7 +11978,7 @@ function lazyValidator$1(createValidator) {
   };
 }
 function asValidator2(value) {
-  return isValidator2(value) ? value : typeof value === "function" ? value() : standardSchemaValidator$1(value);
+  return isValidator2(value) ? value : "~standard" in value ? standardSchemaValidator$1(value) : value();
 }
 function standardSchemaValidator$1(standardSchema2) {
   return validator2(async (value) => {
@@ -13601,18 +13603,27 @@ Run 'npx vercel link' to link your project, then 'vc env pull' to fetch the toke
 var name24 = "GatewayForbiddenError";
 var marker34 = `vercel.ai.gateway.error.${name24}`;
 var symbol34 = Symbol.for(marker34);
+var forbiddenParamSchema$1 = lazyValidator$1(
+  () => zodSchema2(
+    z$1.object({
+      ruleId: z$1.string()
+    })
+  )
+);
 var _a34;
 var _b32$1;
 var GatewayForbiddenError$1 = class GatewayForbiddenError extends (_b32$1 = GatewayError$1, _a34 = symbol34, _b32$1) {
   constructor({
     message = "Forbidden",
     statusCode = 403,
-    cause
+    cause,
+    ruleId
   } = {}) {
     super({ message, statusCode, cause });
     this[_a34] = true;
     this.name = name24;
     this.type = "forbidden";
+    this.ruleId = ruleId;
   }
   static isInstance(error) {
     return GatewayError$1.hasMarker(error) && symbol34 in error;
@@ -13780,8 +13791,18 @@ async function createGatewayErrorFromResponse$1({
     }
     case "internal_server_error":
       return new GatewayInternalServerError$1({ message, statusCode, cause });
-    case "forbidden":
-      return new GatewayForbiddenError$1({ message, statusCode, cause });
+    case "forbidden": {
+      const ruleResult = await safeValidateTypes2({
+        value: validatedResponse.error.param,
+        schema: forbiddenParamSchema$1
+      });
+      return new GatewayForbiddenError$1({
+        message,
+        statusCode,
+        cause,
+        ruleId: ruleResult.success ? ruleResult.value.ruleId : void 0
+      });
+    }
     default:
       return new GatewayInternalServerError$1({ message, statusCode, cause });
   }
@@ -14683,7 +14704,7 @@ async function getVercelRequestId$1() {
   var _a1032;
   return (_a1032 = getContext$1().headers) == null ? void 0 : _a1032["x-vercel-id"];
 }
-var VERSION3 = "2.0.109";
+var VERSION3 = "2.0.115";
 var AI_GATEWAY_PROTOCOL_VERSION$1 = "0.0.1";
 function createGatewayProvider$1(options = {}) {
   var _a1032, _b104;
@@ -15670,7 +15691,7 @@ function getGlobalProvider() {
   var _a163;
   return (_a163 = globalThis.AI_SDK_DEFAULT_PROVIDER) != null ? _a163 : gateway;
 }
-var VERSION32 = "5.0.210";
+var VERSION32 = "5.0.216";
 var dataContentSchema2 = z$1.union([
   z$1.string(),
   z$1.instanceof(Uint8Array),
@@ -17427,7 +17448,7 @@ function withUserAgentSuffix2(headers, ...userAgentSuffixParts) {
   );
   return Object.fromEntries(normalizedHeaders.entries());
 }
-var VERSION4 = "4.0.38";
+var VERSION4 = "4.0.40";
 var getOriginalFetch3 = () => globalThis.fetch;
 var getFromApi2 = async ({
   url,
@@ -18713,11 +18734,18 @@ function asSchema3(schema) {
 }
 function standardSchema(standardSchema2) {
   return jsonSchema3(
-    () => addAdditionalPropertiesToJsonSchema2(
-      standardSchema2["~standard"].jsonSchema.input({
-        target: "draft-07"
-      })
-    ),
+    () => {
+      if (!hasStandardJsonSchema(standardSchema2)) {
+        throw new Error(
+          `Standard schema vendor '${standardSchema2["~standard"].vendor}' does not support JSON Schema conversion.`
+        );
+      }
+      return addAdditionalPropertiesToJsonSchema2(
+        standardSchema2["~standard"].jsonSchema.input({
+          target: "draft-07"
+        })
+      );
+    },
     {
       validate: async (value) => {
         const result = await standardSchema2["~standard"].validate(value);
@@ -18731,6 +18759,9 @@ function standardSchema(standardSchema2) {
       }
     }
   );
+}
+function hasStandardJsonSchema(schema) {
+  return schema["~standard"].jsonSchema != null;
 }
 function zod3Schema2(zodSchema22, options) {
   var _a223;
@@ -19405,7 +19436,7 @@ var GatewayFailedDependencyError = class extends (_b74 = GatewayError2, _a76 = s
 var name76 = "GatewayForbiddenError";
 var marker86 = `vercel.ai.gateway.error.${name76}`;
 var symbol86 = Symbol.for(marker86);
-var forbiddenParamSchema = lazySchema2(
+var forbiddenParamSchema2 = lazySchema2(
   () => zodSchema3(
     z$1.object({
       ruleId: z$1.string()
@@ -19537,7 +19568,7 @@ async function createGatewayErrorFromResponse2({
     case "forbidden": {
       const ruleResult = await safeValidateTypes3({
         value: validatedResponse.error.param,
-        schema: forbiddenParamSchema
+        schema: forbiddenParamSchema2
       });
       return new GatewayForbiddenError2({
         message,
@@ -21188,7 +21219,7 @@ async function getVercelRequestId2() {
   var _a117;
   return (_a117 = getContext2().headers) == null ? void 0 : _a117["x-vercel-id"];
 }
-var VERSION5 = "3.0.148";
+var VERSION5 = "3.0.153";
 var AI_GATEWAY_PROTOCOL_VERSION2 = "0.0.1";
 function createGatewayProvider2(options = {}) {
   var _a117, _b113;
@@ -22294,7 +22325,7 @@ function getTotalTimeoutMs(timeout) {
   }
   return timeout.totalMs;
 }
-var VERSION23 = "6.0.224";
+var VERSION23 = "6.0.230";
 var dataContentSchema3 = z$1.union([
   z$1.string(),
   z$1.instanceof(Uint8Array),
@@ -27648,7 +27679,7 @@ ${workingMemory}`;
     }
     if (omConfig.observation?.bufferTokens !== false && !coreFeatures.has("asyncBuffering")) {
       throw new Error(
-        "Observational memory async buffering is enabled by default but the installed version of @mastra/core does not support it. Either upgrade @mastra/core, @mastra/memory, and your storage adapter (@mastra/libsql, @mastra/pg, or @mastra/mongodb) to the latest version, or explicitly disable async buffering by setting `observation: { bufferTokens: false }` in your observationalMemory config."
+        "Observational memory async buffering is enabled by default but the installed version of @mastra/core does not support it. Either upgrade @mastra/core, @mastra/memory, and your storage adapter (@mastra/libsql, @mastra/pg, @mastra/mongodb, or @mastra/convex) to the latest version, or explicitly disable async buffering by setting `observation: { bufferTokens: false }` in your observationalMemory config."
       );
     }
     if (!coreFeatures.has("request-response-id-rotation")) {
@@ -27656,7 +27687,7 @@ ${workingMemory}`;
         "Observational memory requires @mastra/core support for request-response-id-rotation. Please bump @mastra/core to a newer version."
       );
     }
-    const { ObservationalMemory: OMClass } = await Promise.resolve().then(function () { return observationalMemoryOJN26RQ4QC5U3UMA; });
+    const { ObservationalMemory: OMClass } = await Promise.resolve().then(function () { return observationalMemoryHQ4AP566LZOZ5DDX; });
     const onIndexObservations = this.hasRetrievalSearch(omConfig.retrieval) ? async (observation) => {
       await this.indexObservation(observation);
     } : void 0;
@@ -28704,7 +28735,7 @@ Notes:
     if (!effectiveConfig) return null;
     const engine = await this.omEngine;
     if (!engine) return null;
-    const { ObservationalMemoryProcessor: ObservationalMemoryProcessor2 } = await Promise.resolve().then(function () { return observationalMemoryOJN26RQ4QC5U3UMA; });
+    const { ObservationalMemoryProcessor: ObservationalMemoryProcessor2 } = await Promise.resolve().then(function () { return observationalMemoryHQ4AP566LZOZ5DDX; });
     return new ObservationalMemoryProcessor2(engine, this, {
       temporalMarkers: effectiveConfig.temporalMarkers
     });
@@ -43098,7 +43129,7 @@ function withUserAgentSuffix(headers, ...userAgentSuffixParts) {
   );
   return Object.fromEntries(normalizedHeaders.entries());
 }
-var VERSION = "3.0.28";
+var VERSION = "3.0.30";
 var getOriginalFetch = () => globalThis.fetch;
 var getFromApi = async ({
   url,
@@ -43247,7 +43278,7 @@ function lazyValidator(createValidator) {
   };
 }
 function asValidator(value) {
-  return isValidator(value) ? value : typeof value === "function" ? value() : standardSchemaValidator(value);
+  return isValidator(value) ? value : "~standard" in value ? standardSchemaValidator(value) : value();
 }
 function standardSchemaValidator(standardSchema) {
   return validator(async (value) => {
@@ -44872,18 +44903,27 @@ Run 'npx vercel link' to link your project, then 'vc env pull' to fetch the toke
 var name22 = "GatewayForbiddenError";
 var marker32 = `vercel.ai.gateway.error.${name22}`;
 var symbol32 = Symbol.for(marker32);
+var forbiddenParamSchema = lazyValidator(
+  () => zodSchema(
+    z$1.object({
+      ruleId: z$1.string()
+    })
+  )
+);
 var _a32;
 var _b32;
 var GatewayForbiddenError = class extends (_b32 = GatewayError, _a32 = symbol32, _b32) {
   constructor({
     message = "Forbidden",
     statusCode = 403,
-    cause
+    cause,
+    ruleId
   } = {}) {
     super({ message, statusCode, cause });
     this[_a32] = true;
     this.name = name22;
     this.type = "forbidden";
+    this.ruleId = ruleId;
   }
   static isInstance(error) {
     return GatewayError.hasMarker(error) && symbol32 in error;
@@ -45051,8 +45091,18 @@ async function createGatewayErrorFromResponse({
     }
     case "internal_server_error":
       return new GatewayInternalServerError({ message, statusCode, cause });
-    case "forbidden":
-      return new GatewayForbiddenError({ message, statusCode, cause });
+    case "forbidden": {
+      const ruleResult = await safeValidateTypes({
+        value: validatedResponse.error.param,
+        schema: forbiddenParamSchema
+      });
+      return new GatewayForbiddenError({
+        message,
+        statusCode,
+        cause,
+        ruleId: ruleResult.success ? ruleResult.value.ruleId : void 0
+      });
+    }
     default:
       return new GatewayInternalServerError({ message, statusCode, cause });
   }
@@ -45954,7 +46004,7 @@ async function getVercelRequestId() {
   var _a103;
   return (_a103 = getContext().headers) == null ? void 0 : _a103["x-vercel-id"];
 }
-var VERSION2 = "2.0.109";
+var VERSION2 = "2.0.115";
 var AI_GATEWAY_PROTOCOL_VERSION = "0.0.1";
 function createGatewayProvider(options = {}) {
   var _a103, _b102;
@@ -48791,7 +48841,7 @@ var agentBuilderWorkflows = {
   "workflow-builder": workflowBuilderWorkflow
 };
 
-var dist5RUREC34 = /*#__PURE__*/Object.freeze({
+var distU2JQJC3A = /*#__PURE__*/Object.freeze({
   __proto__: null,
   AgentBuilder: AgentBuilder,
   AgentBuilderDefaults: AgentBuilderDefaults,
@@ -48810,7 +48860,7 @@ var constantsRMCTOZE33LAM6TBM = /*#__PURE__*/Object.freeze({
   OBSERVATION_RETRIEVAL_INSTRUCTIONS: OBSERVATION_RETRIEVAL_INSTRUCTIONS
 });
 
-var observationalMemoryOJN26RQ4QC5U3UMA = /*#__PURE__*/Object.freeze({
+var observationalMemoryHQ4AP566LZOZ5DDX = /*#__PURE__*/Object.freeze({
   __proto__: null,
   Extractor: Extractor,
   ModelByInputTokens: ModelByInputTokens,
@@ -48843,4 +48893,4 @@ var distSOVT5P5X = /*#__PURE__*/Object.freeze({
   openai: openai
 });
 
-export { InvalidResponseDataError as I, NoSuchModelError as N, TooManyEmbeddingValuesForCallError as T, UnsupportedFunctionalityError as U, postJsonToApi$1 as a, createJsonResponseHandler$1 as b, combineHeaders$1 as c, createEventSourceResponseHandler$1 as d, convertUint8ArrayToBase64 as e, createJsonErrorResponseHandler$1 as f, generateId as g, convertBase64ToUint8Array as h, isParsableJson as i, postFormDataToApi as j, dist5RUREC34 as k, loadApiKey as l, parseProviderOptions as p, resolve as r, withoutTrailingSlash$1 as w };
+export { InvalidResponseDataError as I, NoSuchModelError as N, TooManyEmbeddingValuesForCallError as T, UnsupportedFunctionalityError as U, postJsonToApi$1 as a, createJsonResponseHandler$1 as b, combineHeaders$1 as c, createEventSourceResponseHandler$1 as d, convertUint8ArrayToBase64 as e, createJsonErrorResponseHandler$1 as f, generateId as g, convertBase64ToUint8Array as h, isParsableJson as i, postFormDataToApi as j, distU2JQJC3A as k, loadApiKey as l, parseProviderOptions as p, resolve as r, withoutTrailingSlash$1 as w };
