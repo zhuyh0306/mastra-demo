@@ -83,8 +83,8 @@ const assistantAgent = new Agent({
     - \u5982\u679C\u7528\u6237\u7684\u95EE\u9898\u8D85\u51FA\u5DE5\u5177\u80FD\u529B\u8303\u56F4\uFF0C\u8BDA\u5B9E\u8BF4\u660E\u5E76\u7528\u4F60\u7684\u77E5\u8BC6\u5C3D\u529B\u5E2E\u52A9
     - \u4FDD\u6301\u56DE\u590D\u7B80\u6D01\u4F46\u4FE1\u606F\u5B8C\u6574
   `,
-  // 使用阿里百炼 Qwen3 Turbo 模型（国内访问，无需翻墙）
-  model: "alibaba-cn/deepseek-v4-flash",
+  // 默认模型通过环境变量配置，运行时前端传入 model 参数可动态覆盖
+  model: process.env.MASTRA_DEFAULT_MODEL || "alibaba-cn/deepseek-v4-flash",
   // 注册工具 —— Agent 会根据用户需求自动决定调用哪个工具
   tools: { weatherTool, calculatorTool }
 });

@@ -5,7 +5,9 @@ import { calculatorTool } from '../tools/calculator-tool.ts'
 /**
  * 智能助手 Agent
  * 配备天气查询和计算器两个工具
- * 使用阿里百炼的 Qwen 模型
+ *
+ * 模型通过环境变量 MASTRA_DEFAULT_MODEL 配置，运行时可由前端 dynamic 覆盖
+ * 格式: "provider/modelId"，例如 "alibaba-cn/deepseek-v4-flash"
  */
 export const assistantAgent = new Agent({
   id: "assistant-agent",
@@ -23,8 +25,8 @@ export const assistantAgent = new Agent({
     - 如果用户的问题超出工具能力范围，诚实说明并用你的知识尽力帮助
     - 保持回复简洁但信息完整
   `,
-  // 使用阿里百炼 Qwen3 Turbo 模型（国内访问，无需翻墙）
-  model: "alibaba-cn/deepseek-v4-flash",
+  // 默认模型通过环境变量配置，运行时前端传入 model 参数可动态覆盖
+  model: process.env.MASTRA_DEFAULT_MODEL || "alibaba-cn/deepseek-v4-flash",
   // 注册工具 —— Agent 会根据用户需求自动决定调用哪个工具
   tools: { weatherTool, calculatorTool },
 });

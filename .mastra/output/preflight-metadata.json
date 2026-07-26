@@ -1,1 +1,1 @@
-{"version":1,"localPaths":[],"userEnvRefs":["CORS_ORIGIN","PORT"]}
+{"version":1,"localPaths":[],"userEnvRefs":["CORS_ORIGIN","MASTRA_DEFAULT_MODEL","PORT"]}

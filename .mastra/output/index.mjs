@@ -1,8 +1,8 @@
 import { scoreTraces, scoreTracesWorkflow } from '@mastra/core/evals/scoreTraces';
 import { Mastra } from '@mastra/core';
 import { Agent, isDurableAgentLike, MessageList } from '@mastra/core/agent';
-import { weatherTool } from './tools/d5efb869-b822-4aab-8907-9f2b1eeadecf.mjs';
-import { calculatorTool } from './tools/b63f7c27-5f53-44a8-af72-bf15f709ee43.mjs';
+import { weatherTool } from './tools/6418b8a7-ccf3-4b00-ad79-3fbd540a3c79.mjs';
+import { calculatorTool } from './tools/c1b3c6c5-7156-4493-a806-fb2886d3b222.mjs';
 import { readFile } from 'fs/promises';
 import * as https from 'https';
 import { request } from 'https';
@@ -63,8 +63,8 @@ const assistantAgent = new Agent({
     - \u5982\u679C\u7528\u6237\u7684\u95EE\u9898\u8D85\u51FA\u5DE5\u5177\u80FD\u529B\u8303\u56F4\uFF0C\u8BDA\u5B9E\u8BF4\u660E\u5E76\u7528\u4F60\u7684\u77E5\u8BC6\u5C3D\u529B\u5E2E\u52A9
     - \u4FDD\u6301\u56DE\u590D\u7B80\u6D01\u4F46\u4FE1\u606F\u5B8C\u6574
   `,
-  // 使用阿里百炼 Qwen3 Turbo 模型（国内访问，无需翻墙）
-  model: "alibaba-cn/deepseek-v4-flash",
+  // 默认模型通过环境变量配置，运行时前端传入 model 参数可动态覆盖
+  model: process.env.MASTRA_DEFAULT_MODEL || "alibaba-cn/deepseek-v4-flash",
   // 注册工具 —— Agent 会根据用户需求自动决定调用哪个工具
   tools: { weatherTool, calculatorTool }
 });
